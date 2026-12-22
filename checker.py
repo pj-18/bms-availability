@@ -16,7 +16,7 @@ import time
 
 from bms_client import extract_shows, fetch_raw_showtimes
 from config import Watch, load_watches
-from notifier import send_email
+from notifier import is_configured, send_email
 from state import load_state, save_state
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -143,6 +143,10 @@ def _on_sigterm(signum, frame):
 def _cli() -> int:
     """Loop mode if LOOP_INTERVAL_SECONDS is set, else a single pass that
     exits non-zero on failure (so a failed run shows red on Actions)."""
+    if not is_configured():
+        # Fail now, not hours later when the first alert can't be sent.
+        log.error("SMTP_USER / SMTP_PASSWORD are empty: add them as repo secrets (README, Setup)")
+        return 1
     interval = os.environ.get("LOOP_INTERVAL_SECONDS")
     if interval:
         signal.signal(signal.SIGTERM, _on_sigterm)
