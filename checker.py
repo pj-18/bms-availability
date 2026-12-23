@@ -42,7 +42,17 @@ from showtimes_api import (
     start_check,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+class _ISTFormatter(logging.Formatter):
+    """Log times in Indian time, whatever the machine's clock is set to (UTC on Actions)."""
+
+    def formatTime(self, record, datefmt=None):
+        return f"{datetime.fromtimestamp(record.created, IST):%Y-%m-%d %H:%M:%S} IST"
+
+
+_handler = logging.StreamHandler()
+_handler.setFormatter(_ISTFormatter("%(asctime)s %(levelname)s %(message)s"))
+logging.basicConfig(level=logging.INFO, handlers=[_handler])
 log = logging.getLogger("bms-checker")
 
 # Seat-count increase in a category needed to alert (decreases never alert).
@@ -95,6 +105,10 @@ def _released(prev: dict, show: Show) -> list[str]:
             if count - old_count >= MIN_SEAT_INCREASE:
                 changes[name] = f"{name}: {old_count} -> {count}"
     return list(changes.values())
+
+
+def _ist(when: datetime) -> str:
+    return f"{when.astimezone(IST):%d %b %H:%M} IST"
 
 
 def _paused_until(state: dict) -> datetime | None:
@@ -299,7 +313,7 @@ def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
     watches = watches if watches is not None else load_watches()
     state = load_state()
     if until := _paused_until(state):
-        log.info("Not checking: BookMyShow asked us to wait until %s", until.isoformat(timespec="minutes"))
+        log.info("Not checking: BookMyShow asked us to wait until %s", _ist(until))
         if not dry_run:
             _announce_pause()
         return True
@@ -386,6 +400,7 @@ def run_dry(checks: int, interval: float, sleep=time.sleep, clock=time.monotonic
     """Repeats a dry run and reports how often everything could be read.
     Returns 0 if at least half the checks went well and none was rate-limited."""
     complete = 0
+    paused = False
     for i in range(checks):
         began = clock()
         complete += run_once(dry_run=True)
@@ -415,7 +430,7 @@ def _on_sigterm(signum, frame):
 
 def show_cinemas(event_code: str, region: str, date: str) -> int:
     if until := _paused_until(load_state()):
-        log.error("BookMyShow asked us to wait until %s", until.isoformat(timespec="minutes"))
+        log.error("BookMyShow asked us to wait until %s", _ist(until))
         return 1
     date_code = datetime.strptime(date, "%Y-%m-%d").strftime("%Y%m%d")
     try:
