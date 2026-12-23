@@ -138,14 +138,6 @@ def test_first_map_of_a_known_show_is_not_emailed(seats):
     assert sent == []
 
 
-def test_show_list_is_read_less_often_than_the_maps(seats):
-    _, asked, maps, _, serve_map = seats
-    serve_map(FULL)
-    for _ in range(3):
-        assert checker.run_once([ROWS]) is True
-    assert (len(asked), len(maps)) == (1, 3)
-
-
 def test_unreadable_map_falls_back_to_the_section(seats):
     sent, asked, _, serve, serve_map = seats
     _known(seats, _free(FULL, "B01+35", "B02+34"))
@@ -153,7 +145,7 @@ def test_unreadable_map_falls_back_to_the_section(seats):
     serve({DATE: _reply(PLATINUM="2", GOLD="1")})
     serve_map(api.ReplyError("HTTP 500"))
     assert checker.run_once([ROWS]) is True
-    assert asked == [DATE]  # listed again, not the saved list
+    assert asked == [DATE]
     assert "PLATINUM: sold out -> filling fast" in sent[0][1] and "couldn't be read" in sent[0][1]
     assert "GOLD:" not in sent[0][1]
 
@@ -194,7 +186,7 @@ def test_rate_limit_on_a_map_stops_everything(seats):
     serve_map(api.RateLimited(datetime(2026, 12, 25, 4, tzinfo=timezone.utc) + timedelta(days=3650)))
     checker.run_once([ROWS])
     checker.run_once([ROWS])
-    assert (len(asked), len(maps)) == (0, 1)
+    assert (len(asked), len(maps)) == (1, 1)
     assert [s for s, _ in sent] == ["BMS alerts paused"]
 
 

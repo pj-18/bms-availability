@@ -91,26 +91,72 @@ def test_broken_cinema_next_to_a_working_one(seats, monkeypatch):  # noqa: F811
     assert "[ROW OPENED] ALLU Cinemas" in sent[0][1]
 
 
-def test_shows_take_turns_above_the_limit(seats, monkeypatch):  # noqa: F811
+# Every afternoon and evening show at both: 4 each.
+EVERY = [Watch(**{**vars(w), "screen": "", "times": ["12:00", "23:59"]}) for w in (ROWS, OTHER)]
+
+
+def _all_known(monkeypatch, asked):
+    for _ in range(4):
+        checker.run_once(EVERY)
+    asked.clear()
+
+
+def test_shows_take_turns(seats, monkeypatch):  # noqa: F811
+    sent, listed, _, serve, _ = seats
+    serve({DATE: _two_cinemas()})
+    asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
+    for check in range(1, 5):
+        checker.run_once(EVERY)
+        assert len(asked) == 2 * check
+    assert len(set(asked)) == 8 and len(sent) == 1  # one email with the new shows
+    assert "The rows haven't been read yet." in sent[0][1]
+
+    asked.clear(), sent.clear(), listed.clear()
+    for _ in range(4):
+        checker.run_once(EVERY)
+    assert len(asked) == len(set(asked)) == 8
+    assert sent == [] and listed == [DATE] * 4
+
+
+def test_a_risen_status_goes_first(seats, monkeypatch):  # noqa: F811
     sent, _, _, serve, _ = seats
     serve({DATE: _two_cinemas()})
-    monkeypatch.setattr(checker, "MAX_MAPS", 3)
-    every = [Watch(**{**vars(w), "screen": "", "times": ["12:00", "23:59"]}) for w in (ROWS, OTHER)]  # 4 shows each
     asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
-    checker.run_once(every)
-    assert len(asked) <= 3
+    _all_known(monkeypatch, asked)
+    sent.clear()
 
-    asked.clear(), sent.clear()
-    for _ in range(3):
-        before = len(asked)
-        checker.run_once(every)
-        assert len(asked) - before <= 3
-    assert len(asked) == len(set(asked)) == 8  # each one once in three checks
-    assert sent == []
+    serve({DATE: _two_cinemas(PLATINUM="1")})  # the 11:10 PM show at both
+    asked = _serve_maps(monkeypatch, dict.fromkeys(["ALUC", "OTHR"], _free(FULL, "A01+22", "A02+21")))
+    checker.run_once(EVERY)
+    assert asked == [("ALUC", "8135"), ("OTHR", "8135")]
+    assert sent[0][1].count("PLATINUM row A: seats 21-22 (2 together)") == 2
 
 
-def test_stale_list_does_not_alert_when_a_map_hits_the_limit(seats, monkeypatch):  # noqa: F811
-    """The saved list still says GOLD has seats; the map since said it is full."""
+def test_risen_show_without_budget_alerts_by_section_and_is_next(seats, monkeypatch):  # noqa: F811
+    sent, _, _, serve, _ = seats
+    serve({DATE: _two_cinemas()})
+    asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
+    _all_known(monkeypatch, asked)
+    sent.clear()
+
+    monkeypatch.setattr(checker, "MAPS_PER_MINUTE", 1)
+    serve({DATE: _two_cinemas(PLATINUM="1")})
+    asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
+    checker.run_once(EVERY)
+    assert asked == [("ALUC", "8135")]
+    assert "[AVAILABLE AGAIN] Other" in sent[0][1] and "PLATINUM: almost full" in sent[0][1]
+    checker.run_once(EVERY)
+    assert asked[1:] == [("OTHR", "8135")] and len(sent) == 1
+
+
+@pytest.mark.parametrize("interval, maps", [("60", 2), ("300", 10), ("10", 1)])
+def test_map_budget_follows_the_interval(monkeypatch, interval, maps):
+    monkeypatch.setenv("LOOP_INTERVAL_SECONDS", interval)
+    assert checker._map_budget() == maps
+
+
+def test_list_that_disagrees_with_the_map_does_not_alert(seats, monkeypatch):  # noqa: F811
+    """The list still says GOLD has seats, but the map says it is full."""
     from datetime import datetime, timedelta, timezone
 
     sent, _, _, serve, _ = seats

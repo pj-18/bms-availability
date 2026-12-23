@@ -18,8 +18,8 @@ If BookMyShow says "too many requests", the wait it asks for is saved in
 state.json and nothing is sent until it is over, not even by a later run."""
 
 import argparse
+import itertools
 import logging
-import math
 import os
 import signal
 import sys
@@ -30,7 +30,7 @@ from bms_client import Show, extract_shows, fetch_raw_showtimes
 from config import Watch, load_watches
 from notifier import is_configured, send_email
 from state import load_state, save_state
-from seat_map import opened, read_seat_maps
+from seat_map import Row, opened, read_seat_maps
 from showtimes_api import (
     IST,
     RateLimited,
@@ -50,14 +50,12 @@ MIN_SEAT_INCREASE = 1
 MAX_FAILING_TIME = 3000  # seconds of nothing but failed checks before the run stops
 DEFAULT_INTERVAL = 60
 PAUSE_KEY = "_paused"
-# With seat maps, the show list is only read this often (seconds): it is just
-# needed for new shows and when a seat map can't be read.
-RELIST_AFTER = 1750
 # Seconds without any seat map before an email says so.
 UNREAD_LIMIT = 1800
-# Seat maps read per check, over all watches. With more shows than this, they
-# take turns, so a busy opening day can't multiply the requests.
-MAX_MAPS = 15
+# Seat maps read per minute, over all watches. On 2026-12-23, 12 a minute got a
+# 24-hour wait after 30 maps. The show list is read on every check instead; a
+# show whose status rises there gets its map first, and the rest take turns.
+MAPS_PER_MINUTE = 2
 # BookMyShow's own labels, checked against a real reply on 2026-12-23.
 STATUS_NAMES = {"0": "sold out", "1": "almost full", "2": "filling fast", "3": "available"}
 
@@ -87,6 +85,8 @@ def _released(prev: dict, show: Show) -> list[str]:
     if "statuses" in prev:
         for name, code in show.statuses.items():
             old = prev["statuses"].get(name, "0")
+            if old == "0":  # the map had no free seat, but was this already listed as open?
+                old = prev.get("listed", {}).get(name, "0")
             if old == "0" and code != "0":
                 changes[name] = f"{name}: {_status(old)} -> {_status(code)}"
     if "categories" in prev:
@@ -124,34 +124,24 @@ def _pause(state: dict, exc: RateLimited) -> None:
     save_state({**load_state(), PAUSE_KEY: state[PAUSE_KEY]})
 
 
-_listings: dict[str, tuple[float, list[Show]]] = {}
-# For taking turns: how many maps each watch wants, and how many are left.
-_wanted_maps: dict[str, int] = {}
-_turn = {"check": 0, "left": MAX_MAPS}
+_map_tried: dict[str, int] = {}  # state key -> when its map was last asked for
+_order = itertools.count(1)
 
 
-def _watch_key(watch: Watch) -> str:
-    return "|".join([watch.event_code, watch.venue_code, watch.screen, *watch.times, *watch.dates])
+def _state_key(watch: Watch, show: Show) -> str:
+    # Session numbers are only unique within a cinema.
+    return "|".join(filter(None, (watch.event_code, watch.venue_code, show.id)))
 
 
-def _due(watch: Watch, shows: list[Show]) -> list[Show]:
-    """The shows whose seat map is read in this check: all of them, unless the
-    watches together want more than MAX_MAPS."""
-    _wanted_maps[_watch_key(watch)] = len(shows)
-    before = 0
-    for key, count in _wanted_maps.items():
-        if key == _watch_key(watch):
-            break
-        before += count
-    turns = math.ceil(sum(_wanted_maps.values()) / MAX_MAPS)
-    due = [s for i, s in enumerate(shows, before) if (i + _turn["check"]) % turns == 0][: _turn["left"]]
-    _turn["left"] -= len(due)
-    return due
+def _map_budget() -> int:
+    interval = float(os.environ.get("LOOP_INTERVAL_SECONDS") or DEFAULT_INTERVAL)
+    return max(1, round(MAPS_PER_MINUTE * interval / 60))
 
 
-def _recent_listing(watch: Watch) -> list[Show] | None:
-    read_at, shows = _listings.get(_watch_key(watch), (0, None))
-    return shows if shows and time.monotonic() - read_at < RELIST_AFTER else None
+def _rose(prev: dict, show: Show) -> bool:
+    """A section went up a step, e.g. sold out -> almost full -> filling fast."""
+    listed = prev.get("listed") or prev.get("statuses") or {}
+    return any(int(code) > int(listed.get(name, "0")) for name, code in show.statuses.items())
 
 
 def _upcoming(show: Show) -> bool:
@@ -165,104 +155,101 @@ def _fetch_shows(watch: Watch) -> tuple[list[Show], bool]:
         for show in shows:
             show.statuses = {n: c for n, c in show.statuses.items() if n not in watch.skip_sections}
             show.available = any(c != "0" for c in show.statuses.values())
-        today = datetime.now(IST).strftime("%Y%m%d")
-        if watch.seats_together and ok and {s.date for s in shows} >= {d for d in watch.dates if d >= today}:
-            _listings[_watch_key(watch)] = time.monotonic(), shows
-        else:  # a date is missing, so ask again next time
-            _listings.pop(_watch_key(watch), None)
         return shows, ok
     data = fetch_raw_showtimes(watch.event_code, watch.region_code)
     return extract_shows(data, watch.theatres), True
 
 
 def _venue(watch: Watch) -> str:
-    return ", ".join(watch.theatres) or watch.venue_code
+    return ", ".join(watch.theatres) or watch.venue_code or watch.city
 
 
-def _read_rows(
-    watch: Watch, shows: list[Show], due: list[Show], listed: set[str], state: dict
-) -> tuple[list[Show], set[str], dict, list[str]]:
-    """(shows, ids of those listed in this check, {show id: rows in the watched
-    sections}, alert_lines). If a map can't be read, the shows are listed again
-    so section alerts can stand in."""
-    maps, limited = read_seat_maps(watch, due)
-    if limited:
-        _pause(state, limited)
-    elif len(maps) < len(due) and not listed:
-        try:
-            newer, _ = _fetch_shows(watch)
-            listed = {s.id for s in newer}
-            shows = list({s.id: s for s in [*shows, *newer]}.values())
-        except RateLimited as exc:
-            _pause(state, exc)
-        except Exception:
-            log.exception("Failed to list the shows again")
-
-    alerts = []
-    unread_key = f"_unread|{_watch_key(watch)}"
-    if maps or limited:
-        state.pop(unread_key, None)
-    elif due:
-        now = datetime.now(timezone.utc)
-        unread = state.setdefault(unread_key, {"since": now.isoformat(), "emailed": False})
-        if not unread["emailed"] and now - datetime.fromisoformat(unread["since"]) >= timedelta(seconds=UNREAD_LIMIT):
-            unread["emailed"] = True
-            alerts.append(
-                f"[ROWS UNAVAILABLE] {_venue(watch)}: the seat maps couldn't be read for {UNREAD_LIMIT // 60} minutes. "
-                "Alerts name only the section until they can be."
-            )
-    rows = {i: [r for r in m if r.section not in watch.skip_sections] for i, m in maps.items()}
-    return shows, listed, rows, alerts
-
-
-def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
-    """Returns (fetch_ok, alert_lines). Mutates `state` with current values."""
-    recent = _recent_listing(watch) if watch.seats_together else None
+def _list_shows(watch: Watch, state: dict) -> tuple[list[Show], bool]:
+    """(shows, whether the check went well)."""
     try:
-        shows, ok = (recent, True) if recent else _fetch_shows(watch)
+        shows, ok = _fetch_shows(watch)
     except RateLimited as exc:
         shows, ok = exc.shows, False
         _pause(state, exc)
     except Exception:
-        log.exception("Failed to fetch showtimes for %s (%s)", watch.movie, watch.city)
-        return False, []
+        log.exception("Failed to fetch showtimes for %s at %s", watch.movie, _venue(watch))
+        return [], False
 
     if watch.seats_together:
         shows = [s for s in shows if _upcoming(s)]
-    if not shows:
-        _wanted_maps.pop(_watch_key(watch), None)
-        if ok:
-            log.info("No shows found yet for %s at %s", watch.movie, _venue(watch) or watch.city)
-        else:
-            log.error("Couldn't read any shows for %s at %s", watch.movie, _venue(watch) or watch.city)
-        return ok, []
+    if not shows and ok:
+        log.info("No shows found yet for %s at %s", watch.movie, _venue(watch))
+    elif not shows:
+        log.error("Couldn't read any shows for %s at %s", watch.movie, _venue(watch))
+    return shows, ok
 
-    alerts, maps = [], {}
-    listed, due = set() if recent else {s.id for s in shows}, shows
-    if watch.seats_together and PAUSE_KEY not in state:
-        due = _due(watch, shows)
-        shows, listed, maps, alerts = _read_rows(watch, shows, due, listed, state)
-        ok = ok and PAUSE_KEY not in state
 
-    due_ids = {s.id for s in due}
+def _read_maps(listings: list[tuple[Watch, list[Show]]], state: dict) -> tuple[dict[str, list[Row]], set[str]]:
+    """({state key: rows}, state keys asked for). Reads as many maps as the
+    budget allows: new shows and risen statuses first, then the longest unread."""
+    wanted = []
+    for watch, shows in listings:
+        for show in shows if watch.seats_together else []:
+            key = _state_key(watch, show)
+            prev = state.get(key)
+            urgent = prev is None or prev.get("map_due", False) or _rose(prev, show)
+            wanted.append((not urgent, _map_tried.get(key, 0), len(wanted), key, watch, show))
+    maps, tried = {}, set()
+    for *_, key, watch, show in sorted(wanted, key=lambda w: w[:3])[: _map_budget()]:
+        tried.add(key)
+        _map_tried[key] = next(_order)
+        found, limited = read_seat_maps(watch, [show])
+        if limited:
+            _pause(state, limited)
+            break
+        if found:
+            maps[key] = found[show.id]
+    return maps, tried
+
+
+def _unread_alert(watch: Watch, any_read: bool, state: dict) -> list[str]:
+    """Called when a watch's maps were asked for; one email per long failure."""
+    key = "|".join(["_unread", watch.event_code, watch.venue_code, watch.screen, *watch.times, *watch.dates])
+    if any_read or PAUSE_KEY in state:
+        state.pop(key, None)
+        return []
+    now = datetime.now(timezone.utc)
+    unread = state.setdefault(key, {"since": now.isoformat(), "emailed": False})
+    if unread["emailed"] or now - datetime.fromisoformat(unread["since"]) < timedelta(seconds=UNREAD_LIMIT):
+        return []
+    unread["emailed"] = True
+    return [
+        f"[ROWS UNAVAILABLE] {_venue(watch)}: the seat maps couldn't be read for {UNREAD_LIMIT // 60} minutes. "
+        "Alerts name only the section until they can be."
+    ]
+
+
+def _check_shows(watch: Watch, shows: list[Show], maps: dict[str, list[Row]], tried: set[str], state: dict) -> list[str]:
+    """Returns alert_lines. Mutates `state` with current values."""
+    keys = {_state_key(watch, s) for s in shows}
+    alerts = _unread_alert(watch, bool(keys & maps.keys()), state) if keys & tried else []
+
     for show in shows:
-        rows = maps.get(show.id)
-        # Session numbers are only unique within a cinema.
-        key = "|".join(filter(None, (watch.event_code, watch.venue_code, show.id)))
+        key = _state_key(watch, show)
         prev = state.get(key)
-        if prev is not None and rows is None and show.id not in due_ids & listed:
-            continue  # nothing newer than what we already know
+        rows = maps.get(key)
+        if rows is not None:
+            rows = [r for r in rows if r.section not in watch.skip_sections]
         label = f"{show.venue_name} — {_date(show.date)}, {show.show_time}" + (f", {show.screen}" if show.screen else "")
         link = f"\n  {show.url}" if show.url else ""
         if watch.seats_together and rows is None:
-            link = "\n  (The rows couldn't be read this time.)" + link
+            note = "The rows couldn't be read this time." if key in tried else "The rows haven't been read yet."
+            link = f"\n  ({note})" + link
+        was_available = prev is not None and (
+            prev.get("available", False) or any(c != "0" for c in prev.get("listed", {}).values())
+        )
 
         if rows is not None and prev is not None:
             # The first map of a known show is only remembered, not emailed.
             lines = opened(rows, prev["free_seats"], watch.seats_together) if "free_seats" in prev else []
             if lines:
                 alerts.append(f"[ROW OPENED] {label}\n  " + "\n  ".join(lines) + link)
-        elif show.available and not (prev or {}).get("available", False):
+        elif show.available and not was_available:
             kind = "NEW" if prev is None else "AVAILABLE AGAIN"
             seats = _describe(show)
             alerts.append(f"[{kind}] {label}" + (f" ({seats})" if seats else "") + link)
@@ -279,6 +266,9 @@ def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
             "categories": show.categories,
             "statuses": show.statuses,
         }
+        if not watch.seats_together:
+            continue
+        state[key]["listed"] = show.statuses
         if rows is not None:
             state[key]["free_seats"] = {r.name: r.free for r in rows if r.free}
             # The map is newer than the show list, so a later section alert
@@ -288,14 +278,18 @@ def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
                 n: "0" if n not in with_seats else c if c != "0" else "1" for n, c in show.statuses.items()
             }
             state[key]["available"] = bool(with_seats)
-        elif prev and "free_seats" in prev:
+            continue
+        if prev and "free_seats" in prev:
             state[key]["free_seats"] = prev["free_seats"]
+        if key not in tried and (prev is None or prev.get("map_due") or _rose(prev, show)):
+            state[key]["map_due"] = True  # no budget left this time
 
-    log.info(
-        "Checked %d show(s) for %s at %s, %d map(s) read, %d alert(s)",
-        len(shows), watch.movie, _venue(watch) or watch.city, len(maps), len(alerts),
-    )
-    return ok, alerts
+    if shows:
+        log.info(
+            "Checked %d show(s) for %s at %s, %d map(s) read, %d alert(s)",
+            len(shows), watch.movie, _venue(watch), len(keys & maps.keys()), len(alerts),
+        )
+    return alerts
 
 
 def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
@@ -315,15 +309,20 @@ def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
     ok = True
     sections = []
     start_check()
-    _turn.update(check=_turn["check"] + 1, left=MAX_MAPS)
 
+    listings = []
     for watch in watches:
-        fetched, alerts = _check_watch(watch, state)
+        shows, fetched = _list_shows(watch, state)
         ok = ok and fetched
-        if alerts:
-            sections.append(f"{watch.movie} ({watch.city}):\n" + "\n".join(alerts))
+        listings.append((watch, shows))
         if PAUSE_KEY in state:
             break
+    maps, tried = _read_maps(listings, state) if PAUSE_KEY not in state else ({}, set())
+    ok = ok and PAUSE_KEY not in state
+    for watch, shows in listings:
+        alerts = _check_shows(watch, shows, maps, tried, state)
+        if alerts:
+            sections.append(f"{watch.movie} ({watch.city}):\n" + "\n".join(alerts))
 
     if dry_run:
         for key, show in state.items():

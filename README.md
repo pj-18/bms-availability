@@ -21,11 +21,16 @@ optional and matches the screen name the API gives (`DOLBY CINEMA`,
 `LASER 4K ATMOS`).
 
 **Rows and seats.** With `"seats_together": 2`, [`seat_map.py`](seat_map.py) also
-reads each show's seat map every minute, and the show list only every 30
-minutes (every minute while a watched date has no shows yet). You get an email
-when a run of 2 or more free seats includes one that wasn't free at the last
-check. An aisle breaks a run, and sections in `skip_sections` are ignored.
+reads seat maps. You get an email when a run of 2 or more free seats includes one
+that wasn't free when that map was last read. An aisle breaks a run, and sections
+in `skip_sections` are ignored.
 
+- **Every minute** it reads the show list, which has a status per section (sold
+  out, almost full, filling fast, available) for every theatre.
+- **Two seat maps a minute** are read (`MAPS_PER_MINUTE` in `checker.py`). New
+  shows and shows whose status went up go first; the rest take turns, so with 12
+  shows each map is read about every 6 minutes. A few seats that open without
+  changing the section's status are only noticed on that show's turn.
 - The first map of a show already known is only remembered, not emailed.
 - A seat freed by a cancelled payment looks the same as an unblocked one.
 - BookMyShow encrypts the map with a fixed key that its own page carries; reading
@@ -42,12 +47,12 @@ check. An aisle breaks a run, and sections in `skip_sections` are ignored.
   pages, opened with `curl_cffi` or a browser, were mostly blocked there.
 - **Too many requests gets you locked out.** Another project was told to wait 24
   hours after 21 requests in one run. If that happens here, you get one email,
-  the wait is saved in `state.json`, and nothing is sent until it's over. The
-  one-minute interval makes this more likely: 12 shows are ~730 requests an
-  hour. To slow down, set the `LOOP_INTERVAL_SECONDS` repository variable (e.g.
-  `300`) and restart the run.
-- Requests start at least 3 seconds apart, and at most 15 seat maps are read per
-  check. With more shows than that, they take turns.
+  the wait is saved in `state.json`, and nothing is sent until it's over. On
+  2026-12-23, reading 12 maps a minute got a 24-hour wait after 30 maps. The
+  current pace (2 maps and one request per date each minute) has not been tested
+  yet. To slow down, set the `LOOP_INTERVAL_SECONDS` repository variable
+  (e.g. `300`) and restart the run.
+- Requests start at least 3 seconds apart.
 - A blocked date is skipped until the next check. A reply that can't be
   understood fails the check and is kept in `probe/`.
 
@@ -75,7 +80,8 @@ Use one entry per theatre. They all share one request per date for the show list
    ```
 
 3. Add the entries. `venue_slug` is in the theatre's page URL. Use `screen` or
-   `times` (earliest and latest start) to stay at 15 shows or fewer in total:
+   `times` (earliest and latest start) to keep the list short: with fewer shows,
+   each map is read more often:
 
    ```json
    {
