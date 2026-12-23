@@ -72,8 +72,8 @@ def test_unblocked_category_alerts_and_booking_does_not(env):
     serve(_page([_showtime({"RECLINER": "3", "PRIME": "1"})]))
     checker.run_once([WATCH])
     assert len(sent) == 2
-    assert "RECLINER: sold out -> available" in sent[1]
-    assert f"buytickets/ALUC/{DATE}" in sent[1]
+    assert "RECLINER: sold out -> open (status 3)" in sent[1]
+    assert f"/buytickets/allu-cinemas-kokapet/cinema-hyd-ALUC-MT/{DATE}" in sent[1]
 
 
 def test_only_the_watched_screen_and_movie(env):
@@ -122,6 +122,43 @@ def test_dry_run_neither_sends_nor_saves(env):
     serve(_page([_showtime({"A": "3"})]))
     assert checker.run_once([WATCH], dry_run=True) is True
     assert sent == [] and state.load_state() == {}
+
+
+def test_blocked_date_keeps_the_others(env, monkeypatch):
+    sent, _ = env
+    other = "20991225"
+    watch = Watch(**{**vars(WATCH), "dates": [DATE, other]})
+    monkeypatch.setattr(venue_page, "page_counts", venue_page.Counter())
+
+    def fetch(urls):
+        return {urls[0]: _page([_showtime({"A": "3"})]), urls[1]: venue_page.BlockedPage("HTTP 403")}
+
+    monkeypatch.setattr(venue_page, "fetch_pages", fetch)
+    assert checker.run_once([watch]) is False
+    assert len(sent) == 1 and DATE in sent[0] and other not in sent[0]
+    assert venue_page.page_counts == {"read": 1, "blocked": 1}
+
+
+@pytest.mark.parametrize(
+    "key, github, expected",
+    [("k", "true", "scraperapi"), ("", "true", "curl"), ("", "", "firefox")],
+)
+def test_which_fetcher_is_used(monkeypatch, key, github, expected):
+    monkeypatch.setenv("SCRAPERAPI_KEY", key)
+    monkeypatch.setenv("GITHUB_ACTIONS", github)
+    monkeypatch.setattr(venue_page, "_try_scraperapi", lambda url: "scraperapi")
+    monkeypatch.setattr(venue_page, "_fetch_curl", lambda urls: {u: "curl" for u in urls})
+    monkeypatch.setattr(venue_page, "_fetch_direct", lambda urls: {u: "firefox" for u in urls})
+    assert venue_page.fetch_pages(["u"]) == {"u": expected}
+
+
+def test_repeated_dry_run_needs_half_the_checks(monkeypatch):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    for results, code in (([True, True, False, False], 0), ([True, False, False, False], 1)):
+        left, sleeps = iter(results), []
+        monkeypatch.setattr(checker, "run_once", lambda dry_run: next(left))
+        assert checker.run_dry(4, 30, sleep=sleeps.append, clock=lambda: 0) == code
+        assert sleeps == [30, 30, 30]
 
 
 class _Response:

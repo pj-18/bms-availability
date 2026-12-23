@@ -1,13 +1,15 @@
 """Reads a cinema's BookMyShow venue page, one date at a time.
 
 The page embeds its data in `window.__INITIAL_STATE__`. The layout used here
-comes from a published open-source parser (HarshitJK/doomticket-notifier). The
-seat-category fields (PriceDesc, AvailStatus, SeatsAvail) have NOT been checked
-against a live page yet. Anything unexpected raises, so a page that can't be
-read is never mistaken for "nothing changed".
+comes from two open-source projects that read it (HarshitJK/doomticket-notifier
+and Guru-coder-09/bms-ticket-agent). The seat-category fields (PriceDesc,
+AvailStatus, SeatsAvail) have NOT been checked against a live page yet. Anything
+unexpected raises, so a page that can't be read is never mistaken for "nothing
+changed".
 
-With SCRAPERAPI_KEY set, pages are fetched through ScraperAPI. Without it, an
-ordinary Playwright Firefox loads them over this machine's own connection.
+Pages are fetched through ScraperAPI if SCRAPERAPI_KEY is set, with curl_cffi
+(which connects the way Chrome does) on GitHub Actions, and otherwise with an
+ordinary Playwright Firefox.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import json
 import logging
 import os
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -38,13 +41,21 @@ class PageError(RuntimeError):
     """A page couldn't be fetched or understood."""
 
 
+class BlockedPage(PageError):
+    """BookMyShow refused this one request."""
+
+
 class FatalFetchError(PageError):
     """Retrying can't help (blocked, bad key, out of credits): stop checking."""
 
 
+# Pages read / blocked / failed since the process started.
+page_counts: Counter = Counter()
+
+
 def venue_url(watch: Watch, date_code: str) -> str:
-    city = watch.city.lower().replace(" ", "-")
-    return f"{BASE}/cinemas/{city}/{watch.venue_slug}/buytickets/{watch.venue_code}/{date_code}"
+    region = watch.region_code.lower()
+    return f"{BASE}/buytickets/{watch.venue_slug}/cinema-{region}-{watch.venue_code}-MT/{date_code}"
 
 
 def _fetch_scraperapi(url: str) -> str:
@@ -79,6 +90,31 @@ def _try_scraperapi(url: str) -> str | PageError:
         return exc
 
 
+def _fetch_curl(urls: list[str]) -> dict[str, str | PageError]:
+    from curl_cffi import requests as curl
+    from curl_cffi.requests.exceptions import RequestException
+
+    pages: dict[str, str | PageError] = {}
+    with curl.Session(impersonate="chrome") as session:
+        for url in urls:
+            try:
+                response = session.get(url, timeout=15)
+            except RequestException as exc:
+                pages[url] = PageError(f"request failed: {type(exc).__name__}")
+                continue
+            html = response.text
+            if response.status_code == 200 and "window.__INITIAL_STATE__" in html:
+                pages[url] = html
+                continue
+            title = re.search(r"<title[^>]*>(.*?)</title>", html, re.DOTALL | re.IGNORECASE)
+            try:
+                check_blocked(response.status_code, title.group(1).strip() if title else "", html)
+                pages[url] = PageError(f"HTTP {response.status_code} without showtime data")
+            except Blocked as exc:
+                pages[url] = BlockedPage(f"blocked: {exc}")
+    return pages
+
+
 def _fetch_direct(urls: list[str]) -> dict[str, str | PageError]:
     from playwright.sync_api import Error, sync_playwright
 
@@ -109,6 +145,8 @@ def fetch_pages(urls: list[str]) -> dict[str, str | PageError]:
         # In parallel so several dates still fit in one refresh interval.
         with ThreadPoolExecutor(max_workers=4) as pool:
             return dict(zip(urls, pool.map(_try_scraperapi, urls)))
+    if os.environ.get("GITHUB_ACTIONS"):
+        return _fetch_curl(urls)
     return _fetch_direct(urls)
 
 
@@ -220,7 +258,9 @@ def fetch_venue_shows(watch: Watch, capture: bool = False) -> tuple[list[Show], 
             if isinstance(page, PageError):
                 raise page
             shows.extend(parse_venue_page(page, watch, date_code))
+            page_counts["read"] += 1
         except PageError as exc:
+            page_counts["blocked" if isinstance(exc, BlockedPage) else "failed"] += 1
             log.error("%s on %s: %s", watch.movie, date_code, exc)
             ok, failed = False, True
         if isinstance(page, str) and (capture or failed):

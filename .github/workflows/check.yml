@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: "Check once and log what was read (no email, no loop; needs only SCRAPERAPI_KEY)"
+        description: "Make 10 checks and report how many BookMyShow pages could be read (no email, no secrets)"
         type: boolean
         default: false
 
@@ -47,13 +47,13 @@ jobs:
           playwright install --with-deps firefox
           python seat_client.py firefox
 
-      - name: Check once without email
+      - name: Check without email
         if: inputs.dry_run
         env:
           SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
           SCRAPERAPI_COUNTRY: ${{ vars.SCRAPERAPI_COUNTRY }}
           SCRAPERAPI_TIER: ${{ vars.SCRAPERAPI_TIER }}
-        run: python checker.py --dry-run
+        run: python checker.py --dry-run --checks 10
 
       # Probe screenshots, or pages the checker couldn't parse.
       - name: Upload captured pages

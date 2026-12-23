@@ -6,9 +6,11 @@
 
 Single pass by default (fits a cron job). Set LOOP_INTERVAL_SECONDS and
 LOOP_MAX_SECONDS to keep one process refreshing in a loop instead — see
-.github/workflows/check.yml. `--dry-run` does one pass, prints every show it
-read and what it would email, and neither sends nor saves anything."""
+.github/workflows/check.yml. `--dry-run` prints every show it read and what it
+would email, and neither sends nor saves state; `--checks N` repeats that N
+times to measure how often BookMyShow can be read."""
 
+import argparse
 import logging
 import os
 import signal
@@ -19,7 +21,7 @@ from bms_client import Show, extract_shows, fetch_raw_showtimes
 from config import Watch, load_watches
 from notifier import is_configured, send_email
 from state import load_state, save_state
-from venue_page import FatalFetchError, fetch_venue_shows
+from venue_page import FatalFetchError, fetch_venue_shows, page_counts
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bms-checker")
@@ -29,18 +31,9 @@ MIN_SEAT_INCREASE = 1
 MAX_CONSECUTIVE_FAILURES = 10
 
 
-STATUS_NAMES = {"0": "sold out", "1": "almost full", "2": "filling fast", "3": "available"}
-
-
 def _status(code: str) -> str:
-    return STATUS_NAMES.get(code, f"status {code}")
-
-
-def _opened_up(old: str, new: str) -> bool:
-    """A status moving away from sold out, or towards more seats free."""
-    if new in (old, "0"):
-        return False
-    return old == "0" or (old.isdigit() and new.isdigit() and int(new) > int(old))
+    # What the codes above 0 mean is unconfirmed, so show them as they are.
+    return "sold out" if code == "0" else f"open (status {code})"
 
 
 def _describe(show: Show) -> str:
@@ -54,7 +47,7 @@ def _released(prev: dict, show: Show) -> list[str]:
     if "statuses" in prev:
         for name, code in show.statuses.items():
             old = prev["statuses"].get(name, "0")
-            if _opened_up(old, code):
+            if old == "0" and code != "0":
                 changes[name] = f"{name}: {_status(old)} -> {_status(code)}"
     if "categories" in prev:
         for name, count in show.categories.items():
@@ -64,17 +57,17 @@ def _released(prev: dict, show: Show) -> list[str]:
     return list(changes.values())
 
 
-def _fetch_shows(watch: Watch) -> tuple[list[Show], bool]:
+def _fetch_shows(watch: Watch, capture: bool) -> tuple[list[Show], bool]:
     if watch.venue_code:
-        return fetch_venue_shows(watch)
+        return fetch_venue_shows(watch, capture)
     data = fetch_raw_showtimes(watch.event_code, watch.region_code)
     return extract_shows(data, watch.theatres), True
 
 
-def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
+def _check_watch(watch: Watch, state: dict, capture: bool = False) -> tuple[bool, list[str]]:
     """Returns (fetch_ok, alert_lines). Mutates `state` with current values."""
     try:
-        shows, ok = _fetch_shows(watch)
+        shows, ok = _fetch_shows(watch, capture)
     except FatalFetchError:
         raise
     except Exception:
@@ -125,7 +118,7 @@ def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
     sections = []
 
     for watch in watches:
-        fetched, alerts = _check_watch(watch, state)
+        fetched, alerts = _check_watch(watch, state, capture=dry_run)
         ok = ok and fetched
         if alerts:
             sections.append(f"{watch.movie} ({watch.city}):\n" + "\n".join(alerts))
@@ -189,38 +182,58 @@ def run_loop(interval: float, max_runtime: float, run=run_once, sleep=time.sleep
     return code
 
 
+def run_dry(checks: int, interval: float, sleep=time.sleep, clock=time.monotonic) -> int:
+    """Repeats a dry run and reports how often everything could be read.
+    Returns 0 if at least half the checks read every page."""
+    complete = 0
+    for i in range(checks):
+        began = clock()
+        complete += run_once(dry_run=True)
+        if i < checks - 1:
+            sleep(max(0, interval - (clock() - began)))
+    summary = (
+        f"{complete} of {checks} check(s) read everything. Pages: {page_counts['read']} read, "
+        f"{page_counts['blocked']} blocked, {page_counts['failed']} failed."
+    )
+    log.info(summary)
+    _write_job_summary(summary)
+    return 0 if complete * 2 >= checks else 1
+
+
 def _write_job_summary(text: str) -> None:
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if path:
         with open(path, "a") as f:
-            f.write(f"### BMS checker uptime\n\n{text}\n")
+            f.write(f"### BMS checker\n\n{text}\n")
 
 
 def _on_sigterm(signum, frame):
     raise KeyboardInterrupt
 
 
-def _cli(dry_run: bool = False) -> int:
+def _cli(dry_run: bool = False, checks: int = 1) -> int:
     """Loop mode if LOOP_INTERVAL_SECONDS is set, else a single pass that
     exits non-zero on failure (so a failed run shows red on Actions)."""
     if not dry_run and not is_configured():
         # Fail now, not hours later when the first alert can't be sent.
         log.error("SMTP_USER / SMTP_PASSWORD are empty: add them as repo secrets (README, Setup)")
         return 1
-    if os.environ.get("GITHUB_ACTIONS") and not os.environ.get("SCRAPERAPI_KEY"):
-        log.error("BookMyShow blocks GitHub's runners: add SCRAPERAPI_KEY as a repo secret (README, Setup)")
-        return 1
     interval = os.environ.get("LOOP_INTERVAL_SECONDS")
     if interval and not dry_run:
         signal.signal(signal.SIGTERM, _on_sigterm)
         return run_loop(float(interval), float(os.environ.get("LOOP_MAX_SECONDS", "21000")))
     try:
-        ok = run_once(dry_run=True) if dry_run else run_once()
-        return 0 if ok else 1
+        if dry_run:
+            return run_dry(checks, float(interval or 30))
+        return 0 if run_once() else 1
     except FatalFetchError as exc:
         log.error("%s", exc)
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(_cli("--dry-run" in sys.argv[1:]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--checks", type=int, default=1, help="with --dry-run: how many checks to make")
+    args = parser.parse_args()
+    sys.exit(_cli(args.dry_run, args.checks))
