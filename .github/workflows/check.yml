@@ -12,6 +12,10 @@ on:
         description: "Only open BookMyShow once in a browser and save what it shows (no email, no loop)"
         type: boolean
         default: false
+      dry_run:
+        description: "Check once and log what was read (no email, no loop; needs only SCRAPERAPI_KEY)"
+        type: boolean
+        default: false
 
 # Only one checker at a time (no duplicate emails). A newly triggered run
 # waits for the current one instead of cancelling it.
@@ -43,12 +47,22 @@ jobs:
           playwright install --with-deps firefox
           python seat_client.py firefox
 
-      - name: Upload probe capture
-        if: ${{ always() && inputs.probe }}
+      - name: Check once without email
+        if: inputs.dry_run
+        env:
+          SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
+          SCRAPERAPI_COUNTRY: ${{ vars.SCRAPERAPI_COUNTRY }}
+          SCRAPERAPI_TIER: ${{ vars.SCRAPERAPI_TIER }}
+        run: python checker.py --dry-run
+
+      # Probe screenshots, or pages the checker couldn't parse.
+      - name: Upload captured pages
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: probe
           path: probe/
+          if-no-files-found: ignore
 
       # state.json (shows already seen) must survive across runs.
       - name: Restore state.json
@@ -63,10 +77,13 @@ jobs:
       # (5h50m, leaving headroom under the 6h cap), logging uptime each
       # iteration and writing the total to the job summary.
       - name: Run check loop
-        if: ${{ !inputs.probe }}
+        if: ${{ !inputs.probe && !inputs.dry_run }}
         env:
-          LOOP_INTERVAL_SECONDS: "60"
+          LOOP_INTERVAL_SECONDS: ${{ vars.LOOP_INTERVAL_SECONDS || '30' }}
           LOOP_MAX_SECONDS: "21000"
+          SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
+          SCRAPERAPI_COUNTRY: ${{ vars.SCRAPERAPI_COUNTRY }}
+          SCRAPERAPI_TIER: ${{ vars.SCRAPERAPI_TIER }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
@@ -75,7 +92,7 @@ jobs:
         run: python checker.py
 
       - name: Save state.json
-        if: ${{ always() && !inputs.probe }}
+        if: ${{ always() && !inputs.probe && !inputs.dry_run }}
         uses: actions/cache/save@v4
         with:
           path: state.json
@@ -84,7 +101,7 @@ jobs:
       # Only after a clean finish (not on failure/cancel, to avoid a
       # red-run loop or restarting something the user just cancelled).
       - name: Start the next run
-        if: ${{ success() && !inputs.probe }}
+        if: ${{ success() && !inputs.probe && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run check.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"

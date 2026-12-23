@@ -142,7 +142,16 @@ def test_email_failure_keeps_state_unsaved_so_it_retries(env, monkeypatch):
     assert len(sent) == 1
 
 
+def test_cli_on_github_needs_a_scraperapi_key(monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("SCRAPERAPI_KEY", raising=False)
+    monkeypatch.setattr(checker, "is_configured", lambda: True)
+    monkeypatch.setattr(checker, "run_once", lambda: pytest.fail("should not run"))
+    assert checker._cli() == 1
+
+
 def test_cli_single_pass_exit_code(monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("LOOP_INTERVAL_SECONDS", raising=False)
     monkeypatch.setattr(checker, "is_configured", lambda: True)
     monkeypatch.setattr(checker, "run_once", lambda: True)

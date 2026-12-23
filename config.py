@@ -3,12 +3,16 @@
 Tracking a different movie/theatre/city means editing watches.json only —
 no code changes. Each entry is one movie in one city; `theatres` is
 optional (omit or leave empty to watch every venue returned for that city).
+
+To watch one cinema's own page instead, add `venue_code`, `venue_slug` and
+`dates` (YYYY-MM-DD), and optionally `screen`.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 WATCHES_FILE = Path(__file__).parent / "watches.json"
@@ -22,6 +26,10 @@ class Watch:
     region_code: str
     city: str
     theatres: list[str] = field(default_factory=list)
+    venue_code: str = ""
+    venue_slug: str = ""
+    screen: str = ""
+    dates: list[str] = field(default_factory=list)  # YYYYMMDD
 
 
 def load_watches(path: Path = WATCHES_FILE) -> list[Watch]:
@@ -38,9 +46,15 @@ def load_watches(path: Path = WATCHES_FILE) -> list[Watch]:
                 region_code=entry["region_code"],
                 city=entry["city"],
                 theatres=list(entry.get("theatres") or []),
+                venue_code=entry.get("venue_code", ""),
+                venue_slug=entry.get("venue_slug", ""),
+                screen=str(entry.get("screen", "")),
+                dates=[datetime.strptime(d, "%Y-%m-%d").strftime("%Y%m%d") for d in entry.get("dates") or []],
             )
         except KeyError as exc:
             raise ValueError(f"{path} entry #{i + 1} is missing {exc}") from exc
+        if watch.venue_code and not (watch.venue_slug and watch.dates):
+            raise ValueError(f"{path} entry #{i + 1} is missing venue_slug or dates (needed with venue_code)")
         if PLACEHOLDER in (watch.event_code, watch.region_code):
             raise ValueError(
                 f"{path} entry #{i + 1} ({watch.movie!r}) still has a placeholder "
