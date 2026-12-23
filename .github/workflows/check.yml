@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       probe:
-        description: "Only fetch showtimes once and print them (no email, no loop)"
+        description: "Only open BookMyShow once in a browser and save what it shows (no email, no loop)"
         type: boolean
         default: false
 
@@ -39,14 +39,16 @@ jobs:
 
       - name: Probe BookMyShow
         if: inputs.probe
-        run: python bms_client.py
+        run: |
+          playwright install --with-deps chromium
+          python seat_client.py
 
-      - name: Upload raw response
-        if: inputs.probe
+      - name: Upload probe capture
+        if: ${{ always() && inputs.probe }}
         uses: actions/upload-artifact@v4
         with:
-          name: raw-showtimes
-          path: raw_showtimes_dump_*.json
+          name: probe
+          path: probe/
 
       # state.json (shows already seen) must survive across runs.
       - name: Restore state.json
