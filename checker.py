@@ -24,7 +24,7 @@ import os
 import signal
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from bms_client import Show, extract_shows, fetch_raw_showtimes
 from config import Watch, load_watches
@@ -58,13 +58,11 @@ log = logging.getLogger("bms-checker")
 # Seat-count increase in a category needed to alert (decreases never alert).
 MIN_SEAT_INCREASE = 1
 MAX_FAILING_TIME = 3000  # seconds of nothing but failed checks before the run stops
-DEFAULT_INTERVAL = 60
+DEFAULT_INTERVAL = 120
 PAUSE_KEY = "_paused"
-# Seconds without any seat map before an email says so.
-UNREAD_LIMIT = 1800
-# Seat maps read per minute, over all watches. On 2026-12-23, 12 a minute got a
-# 24-hour wait after 30 maps. The show list is read on every check instead; a
-# show whose status rises there gets its map first, and the rest take turns.
+# Most seat maps read per minute, over all watches. On 2026-12-23, 12 a minute got
+# a 24-hour wait after 30 maps, so the show list is read on every check and a map
+# only when the list shows a change.
 MAPS_PER_MINUTE = 2
 # BookMyShow's own labels, checked against a real reply on 2026-12-23.
 STATUS_NAMES = {"0": "sold out", "1": "almost full", "2": "filling fast", "3": "available"}
@@ -158,6 +156,11 @@ def _rose(prev: dict, show: Show) -> bool:
     return any(int(code) > int(listed.get(name, "0")) for name, code in show.statuses.items())
 
 
+def _needs_map(prev: dict | None, show: Show) -> bool:
+    """A sold-out show needs no map. Otherwise: new, gone up, or still owed one."""
+    return show.available and (prev is None or prev.get("map_due", False) or _rose(prev, show))
+
+
 def _upcoming(show: Show) -> bool:
     start = datetime.strptime(f"{show.date} {show.show_time}", "%Y%m%d %I:%M %p").replace(tzinfo=IST)
     return start > datetime.now(IST)
@@ -199,17 +202,16 @@ def _list_shows(watch: Watch, state: dict) -> tuple[list[Show], bool]:
 
 
 def _read_maps(listings: list[tuple[Watch, list[Show]]], state: dict) -> tuple[dict[str, list[Row]], set[str]]:
-    """({state key: rows}, state keys asked for). Reads as many maps as the
-    budget allows: new shows and risen statuses first, then the longest unread."""
+    """({state key: rows}, state keys asked for). Only shows that need a map are
+    asked for, as many as the budget allows, the longest unasked first."""
     wanted = []
     for watch, shows in listings:
         for show in shows if watch.seats_together else []:
             key = _state_key(watch, show)
-            prev = state.get(key)
-            urgent = prev is None or prev.get("map_due", False) or _rose(prev, show)
-            wanted.append((not urgent, _map_tried.get(key, 0), len(wanted), key, watch, show))
+            if _needs_map(state.get(key), show):
+                wanted.append((_map_tried.get(key, 0), len(wanted), key, watch, show))
     maps, tried = {}, set()
-    for *_, key, watch, show in sorted(wanted, key=lambda w: w[:3])[: _map_budget()]:
+    for *_, key, watch, show in sorted(wanted, key=lambda w: w[:2])[: _map_budget()]:
         tried.add(key)
         _map_tried[key] = next(_order)
         found, limited = read_seat_maps(watch, [show])
@@ -221,27 +223,9 @@ def _read_maps(listings: list[tuple[Watch, list[Show]]], state: dict) -> tuple[d
     return maps, tried
 
 
-def _unread_alert(watch: Watch, any_read: bool, state: dict) -> list[str]:
-    """Called when a watch's maps were asked for; one email per long failure."""
-    key = "|".join(["_unread", watch.event_code, watch.venue_code, watch.screen, *watch.times, *watch.dates])
-    if any_read or PAUSE_KEY in state:
-        state.pop(key, None)
-        return []
-    now = datetime.now(timezone.utc)
-    unread = state.setdefault(key, {"since": now.isoformat(), "emailed": False})
-    if unread["emailed"] or now - datetime.fromisoformat(unread["since"]) < timedelta(seconds=UNREAD_LIMIT):
-        return []
-    unread["emailed"] = True
-    return [
-        f"[ROWS UNAVAILABLE] {_venue(watch)}: the seat maps couldn't be read for {UNREAD_LIMIT // 60} minutes. "
-        "Alerts name only the section until they can be."
-    ]
-
-
 def _check_shows(watch: Watch, shows: list[Show], maps: dict[str, list[Row]], tried: set[str], state: dict) -> list[str]:
     """Returns alert_lines. Mutates `state` with current values."""
-    keys = {_state_key(watch, s) for s in shows}
-    alerts = _unread_alert(watch, bool(keys & maps.keys()), state) if keys & tried else []
+    alerts = []
 
     for show in shows:
         key = _state_key(watch, show)
@@ -258,9 +242,9 @@ def _check_shows(watch: Watch, shows: list[Show], maps: dict[str, list[Row]], tr
             prev.get("available", False) or any(c != "0" for c in prev.get("listed", {}).values())
         )
 
-        if rows is not None and prev is not None:
-            # The first map of a known show is only remembered, not emailed.
-            lines = opened(rows, prev["free_seats"], watch.seats_together) if "free_seats" in prev else []
+        # Without an earlier map to compare with, the section alert below is used.
+        if rows is not None and prev is not None and "free_seats" in prev:
+            lines = opened(rows, prev["free_seats"], watch.seats_together)
             if lines:
                 alerts.append(f"[ROW OPENED] {label}\n  " + "\n  ".join(lines) + link)
         elif show.available and not was_available:
@@ -293,15 +277,27 @@ def _check_shows(watch: Watch, shows: list[Show], maps: dict[str, list[Row]], tr
             }
             state[key]["available"] = bool(with_seats)
             continue
+        if not show.available:
+            state[key]["free_seats"] = {}  # nothing to read: every seat is taken
+            continue
         if prev and "free_seats" in prev:
-            state[key]["free_seats"] = prev["free_seats"]
-        if key not in tried and (prev is None or prev.get("map_due") or _rose(prev, show)):
-            state[key]["map_due"] = True  # no budget left this time
+            # Seats in a section that sold out count as new when they reopen.
+            sold_out = tuple(f"{n} row " for n, code in show.statuses.items() if code == "0")
+            state[key]["free_seats"] = {r: f for r, f in prev["free_seats"].items() if not r.startswith(sold_out)}
+        if not _needs_map(prev, show):
+            continue
+        failed_before = bool(prev and prev.get("map_failed") and not _rose(prev, show))
+        if key not in tried:  # no budget left this time
+            state[key]["map_due"] = True
+            if failed_before:
+                state[key]["map_failed"] = True
+        elif not failed_before:  # one more try, then wait for the next change
+            state[key]["map_due"] = state[key]["map_failed"] = True
 
     if shows:
         log.info(
             "Checked %d show(s) for %s at %s, %d map(s) read, %d alert(s)",
-            len(shows), watch.movie, _venue(watch), len(keys & maps.keys()), len(alerts),
+            len(shows), watch.movie, _venue(watch), sum(_state_key(watch, s) in maps for s in shows), len(alerts),
         )
     return alerts
 

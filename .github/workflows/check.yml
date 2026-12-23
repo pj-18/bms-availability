@@ -17,7 +17,7 @@ on:
         default: "3"
       interval:
         description: "Dry run: seconds between checks"
-        default: "60"
+        default: "120"
       test_email:
         description: "Only send a test email, to check the SMTP secrets"
         type: boolean
@@ -91,7 +91,7 @@ jobs:
       - name: Run check loop
         if: ${{ !inputs.test_email && !inputs.dry_run }}
         env:
-          LOOP_INTERVAL_SECONDS: ${{ vars.LOOP_INTERVAL_SECONDS || '60' }}
+          LOOP_INTERVAL_SECONDS: ${{ vars.LOOP_INTERVAL_SECONDS || '120' }}
           LOOP_MAX_SECONDS: "21000"
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}

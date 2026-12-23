@@ -61,12 +61,12 @@ def test_a_blocked_date_is_asked_for_once_per_check(env):  # noqa: F811
 
 def test_same_session_number_at_two_cinemas(seats, monkeypatch):  # noqa: F811
     sent, _, _, serve, _ = seats
-    serve({DATE: _two_cinemas()})
+    serve({DATE: _two_cinemas(GOLD="1")})
     _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
-    checker.run_once([ROWS, OTHER])
     checker.run_once([ROWS, OTHER])
     sent.clear()
 
+    serve({DATE: _two_cinemas(GOLD="1", PLATINUM="1")})
     opened = _free(FULL, "A01+22", "A02+21")
     _serve_maps(monkeypatch, {"ALUC": opened, "OTHR": opened})
     checker.run_once([ROWS, OTHER])
@@ -77,55 +77,53 @@ def test_same_session_number_at_two_cinemas(seats, monkeypatch):  # noqa: F811
 
 def test_broken_cinema_next_to_a_working_one(seats, monkeypatch):  # noqa: F811
     sent, _, _, serve, _ = seats
-    serve({DATE: _two_cinemas()})
-    monkeypatch.setattr(checker, "UNREAD_LIMIT", 0)
+    serve({DATE: _two_cinemas(GOLD="1")})
     _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": api.ReplyError("HTTP 500")})
     checker.run_once([ROWS, OTHER])
-    checker.run_once([ROWS, OTHER])
-    text = "".join(body for _, body in sent)
-    assert text.count("[ROWS UNAVAILABLE]") == 1 and "[ROWS UNAVAILABLE] Other" in text
-
     sent.clear()
+
+    serve({DATE: _two_cinemas(GOLD="1", PLATINUM="1")})
     _serve_maps(monkeypatch, {"ALUC": _free(FULL, "A01+22", "A02+21"), "OTHR": api.ReplyError("HTTP 500")})
     checker.run_once([ROWS, OTHER])
     assert "[ROW OPENED] ALLU Cinemas" in sent[0][1]
+    assert "[SEATS RELEASED] Other" in sent[0][1] and "couldn't be read" in sent[0][1]
 
 
-# Every afternoon and evening show at both: 4 each.
+# Every afternoon and evening show at both. 3 each have seats when Dolby's GOLD does.
 EVERY = [Watch(**{**vars(w), "screen": "", "times": ["12:00", "23:59"]}) for w in (ROWS, OTHER)]
+# A map every show can read: one row, no free seat.
+SMALL = "PLATINUM:A:0000000002|GOLD:B:0000000003||1:A:B201+1:B202+2"
 
 
-def _all_known(monkeypatch, asked):
-    for _ in range(4):
+def _all_known(monkeypatch, serve):
+    serve({DATE: _two_cinemas(GOLD="1")})
+    asked = _serve_maps(monkeypatch, {"ALUC": SMALL, "OTHR": SMALL})
+    for _ in range(2):
         checker.run_once(EVERY)
-    asked.clear()
+    return asked
 
 
-def test_shows_take_turns(seats, monkeypatch):  # noqa: F811
+def test_only_shows_with_seats_are_read_and_only_once(seats, monkeypatch):  # noqa: F811
     sent, listed, _, serve, _ = seats
-    serve({DATE: _two_cinemas()})
-    asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
-    for check in range(1, 5):
-        checker.run_once(EVERY)
-        assert len(asked) == 2 * check
-    assert len(set(asked)) == 8 and len(sent) == 1  # one email with the new shows
-    assert "The rows haven't been read yet." in sent[0][1]
+    serve({DATE: _two_cinemas(GOLD="1")})
+    asked = _serve_maps(monkeypatch, {"ALUC": SMALL, "OTHR": SMALL})
+    checker.run_once(EVERY)
+    assert len(asked) == 4  # the budget for two minutes
+    checker.run_once(EVERY)
+    assert len(asked) == len(set(asked)) == 6
 
     asked.clear(), sent.clear(), listed.clear()
-    for _ in range(4):
+    for _ in range(3):
         checker.run_once(EVERY)
-    assert len(asked) == len(set(asked)) == 8
-    assert sent == [] and listed == [DATE] * 4
+    assert asked == [] and sent == [] and listed == [DATE] * 3
 
 
-def test_a_risen_status_goes_first(seats, monkeypatch):  # noqa: F811
+def test_only_the_risen_show_is_read(seats, monkeypatch):  # noqa: F811
     sent, _, _, serve, _ = seats
-    serve({DATE: _two_cinemas()})
-    asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
-    _all_known(monkeypatch, asked)
+    _all_known(monkeypatch, serve)
     sent.clear()
 
-    serve({DATE: _two_cinemas(PLATINUM="1")})  # the 11:10 PM show at both
+    serve({DATE: _two_cinemas(GOLD="1", PLATINUM="1")})  # the 11:10 PM show at both
     asked = _serve_maps(monkeypatch, dict.fromkeys(["ALUC", "OTHR"], _free(FULL, "A01+22", "A02+21")))
     checker.run_once(EVERY)
     assert asked == [("ALUC", "8135"), ("OTHR", "8135")]
@@ -134,17 +132,15 @@ def test_a_risen_status_goes_first(seats, monkeypatch):  # noqa: F811
 
 def test_risen_show_without_budget_alerts_by_section_and_is_next(seats, monkeypatch):  # noqa: F811
     sent, _, _, serve, _ = seats
-    serve({DATE: _two_cinemas()})
-    asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
-    _all_known(monkeypatch, asked)
+    _all_known(monkeypatch, serve)
     sent.clear()
 
-    monkeypatch.setattr(checker, "MAPS_PER_MINUTE", 1)
-    serve({DATE: _two_cinemas(PLATINUM="1")})
-    asked = _serve_maps(monkeypatch, {"ALUC": FULL, "OTHR": FULL})
+    monkeypatch.setattr(checker, "MAPS_PER_MINUTE", 0.5)
+    serve({DATE: _two_cinemas(GOLD="1", PLATINUM="1")})
+    asked = _serve_maps(monkeypatch, {"ALUC": SMALL, "OTHR": SMALL})
     checker.run_once(EVERY)
     assert asked == [("ALUC", "8135")]
-    assert "[AVAILABLE AGAIN] Other" in sent[0][1] and "PLATINUM: almost full" in sent[0][1]
+    assert "[SEATS RELEASED] Other" in sent[0][1] and "haven't been read yet" in sent[0][1]
     checker.run_once(EVERY)
     assert asked[1:] == [("OTHR", "8135")] and len(sent) == 1
 
@@ -157,17 +153,14 @@ def test_map_budget_follows_the_interval(monkeypatch, interval, maps):
 
 def test_list_that_disagrees_with_the_map_does_not_alert(seats, monkeypatch):  # noqa: F811
     """The list still says GOLD has seats, but the map says it is full."""
-    from datetime import datetime, timedelta, timezone
-
     sent, _, _, serve, _ = seats
     serve({DATE: _reply(GOLD="1")})
-    _serve_maps(monkeypatch, {"ALUC": FULL})
-    checker.run_once([ROWS])
+    asked = _serve_maps(monkeypatch, {"ALUC": FULL})
     checker.run_once([ROWS])
     sent.clear()
-    _serve_maps(monkeypatch, {"ALUC": api.RateLimited(datetime.now(timezone.utc) + timedelta(days=3650))})
     checker.run_once([ROWS])
-    assert [subject for subject, _ in sent] == ["BMS alerts paused"]
+    checker.run_once([ROWS])
+    assert len(asked) == 1 and sent == []
 
 
 @pytest.mark.parametrize(

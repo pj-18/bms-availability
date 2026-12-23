@@ -41,6 +41,7 @@ def seats(env, monkeypatch):  # noqa: F811
     sent, asked, serve = env
     serve({DATE: _reply()})
     monkeypatch.setattr(checker, "datetime", FixedNow)
+    monkeypatch.setattr(checker, "_map_tried", {})
     maps = []
 
     def serve_map(answer):
@@ -56,12 +57,16 @@ def seats(env, monkeypatch):  # noqa: F811
 
 
 def _known(seats, layout=FULL):
-    """Two checks: the show becomes known, and its map is remembered."""
-    sent, _, _, _, serve_map = seats
+    """One check of a show with GOLD seats listed: its map is remembered."""
+    sent, _, _, serve, serve_map = seats
+    serve({DATE: _reply(GOLD="1")})
     serve_map(layout)
     checker.run_once([ROWS])
-    checker.run_once([ROWS])
     sent.clear()
+
+
+def _list(seats, **statuses):
+    seats[3]({DATE: _reply(**{"GOLD": "1", **statuses})})
 
 
 def test_real_map():
@@ -90,6 +95,7 @@ def test_pairs_and_aisles():
 def test_opened_row_is_emailed_once(seats):
     sent, _, _, _, serve_map = seats
     _known(seats)
+    _list(seats, PLATINUM="1")
     serve_map(_free(FULL, "A01+22", "A02+21", "A03+20"))
     checker.run_once([ROWS])
     checker.run_once([ROWS])
@@ -100,12 +106,36 @@ def test_opened_row_is_emailed_once(seats):
 
 
 def test_seats_that_open_again_are_emailed_again(seats):
-    sent, _, _, _, serve_map = seats
+    sent, _, maps, _, serve_map = seats
     _known(seats)
-    for layout in (_free(FULL, "A01+22", "A02+21"), FULL, _free(FULL, "A01+22", "A02+21")):
+    opened = _free(FULL, "A01+22", "A02+21")
+    for status, layout in (("1", opened), ("0", FULL), ("1", opened)):
+        _list(seats, PLATINUM=status)
         serve_map(layout)
         checker.run_once([ROWS])
     assert len(sent) == 2
+    assert len(maps) == 3  # one to start with, one per rise, none for the fall
+
+
+def test_nothing_changed_reads_no_map(seats):
+    sent, _, maps, _, _ = seats
+    _known(seats)
+    for _ in range(3):
+        checker.run_once([ROWS])
+    assert len(maps) == 1 and sent == []
+
+
+def test_sold_out_show_reads_no_map_until_it_opens(seats):
+    sent, _, maps, _, serve_map = seats
+    serve_map(_free(FULL, "A01+22", "A02+21"))
+    checker.run_once([ROWS])
+    checker.run_once([ROWS])
+    assert maps == [] and sent == []
+
+    _list(seats, PLATINUM="1")
+    checker.run_once([ROWS])
+    assert len(maps) == 1
+    assert "[ROW OPENED]" in sent[0][1] and "PLATINUM row A: seats 21-22" in sent[0][1]
 
 
 @pytest.mark.parametrize("text, shown", [("20261225", "Fri 25 Dec"), ("2026-12-25", "Fri 25 Dec"), ("Today", "Today")])
@@ -114,35 +144,40 @@ def test_date_in_the_email(text, shown):
 
 
 def test_lone_seats_and_skipped_section_are_quiet(seats):
-    sent, _, _, _, serve_map = seats
+    sent, _, maps, _, serve_map = seats
     _known(seats)
+    _list(seats, PLATINUM="1")
     serve_map(_free(FULL, "A01+22", "D01+35", "D02+34"))
     checker.run_once([ROWS])
-    assert sent == []
+    assert len(maps) == 2 and sent == []
 
 
 def test_upper_gold_is_not_skipped(seats):
     sent, _, _, _, serve_map = seats
     _known(seats)
+    _list(seats, GOLD="2")
     serve_map(_free(FULL, "B01+35", "B02+34"))
     checker.run_once([ROWS])
     assert "GOLD row C: seats 34-35" in sent[0][1]
 
 
-def test_first_map_of_a_known_show_is_not_emailed(seats):
-    sent, _, _, _, serve_map = seats
+def test_rise_with_no_earlier_map_alerts_by_section(seats):
+    sent, _, maps, _, serve_map = seats
     checker.run_once([KING])  # what the section-only version saved
     sent.clear()
+    _list(seats, PLATINUM="1")
     serve_map(LAYOUT)  # has free pairs
     checker.run_once([ROWS])
-    assert sent == []
+    assert len(maps) == 1
+    assert "[SEATS RELEASED]" in sent[0][1] and "PLATINUM: sold out -> almost full" in sent[0][1]
+    assert "[ROW OPENED]" not in sent[0][1]
 
 
 def test_unreadable_map_falls_back_to_the_section(seats):
-    sent, asked, _, serve, serve_map = seats
+    sent, asked, maps, _, serve_map = seats
     _known(seats, _free(FULL, "B01+35", "B02+34"))
     asked.clear()
-    serve({DATE: _reply(PLATINUM="2", GOLD="1")})
+    _list(seats, PLATINUM="2")
     serve_map(api.ReplyError("HTTP 500"))
     assert checker.run_once([ROWS]) is True
     assert asked == [DATE]
@@ -153,45 +188,41 @@ def test_unreadable_map_falls_back_to_the_section(seats):
     sent.clear()
     serve_map(_free(FULL, "B01+35", "B02+34"))
     checker.run_once([ROWS])
-    assert sent == []
+    assert len(maps) == 3 and sent == []
 
 
-def _at(monkeypatch, minutes):
-    class Now(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return (datetime(2026, 12, 24, 4, 0, tzinfo=timezone.utc) + timedelta(minutes=minutes)).astimezone(tz)
-
-    monkeypatch.setattr(checker, "datetime", Now)
-
-
-def test_long_failure_is_emailed_once(seats, monkeypatch):
-    sent, _, _, _, serve_map = seats
+def test_failed_map_is_retried_only_once(seats):
+    _, _, maps, _, serve_map = seats
     _known(seats)
+    maps.clear()
     serve_map(api.BlockedReply("blocked: HTTP 403"))
-    for minute in range(30):
-        _at(monkeypatch, minute)
+    _list(seats, PLATINUM="1")
+    for _ in range(5):
         checker.run_once([ROWS])
-    assert sent == []
-    for minute in range(30, 40):
-        _at(monkeypatch, minute)
+    assert len(maps) == 2
+
+    _list(seats, PLATINUM="2")  # a new change gets its own two tries
+    for _ in range(5):
         checker.run_once([ROWS])
-    assert len(sent) == 1 and "[ROWS UNAVAILABLE] ALLU Cinemas" in sent[0][1]
+    assert len(maps) == 4
 
 
 def test_rate_limit_on_a_map_stops_everything(seats):
     sent, asked, maps, _, serve_map = seats
     _known(seats)
     asked.clear(), maps.clear()
+    _list(seats, PLATINUM="1")
     serve_map(api.RateLimited(datetime(2026, 12, 25, 4, tzinfo=timezone.utc) + timedelta(days=3650)))
     checker.run_once([ROWS])
     checker.run_once([ROWS])
     assert (len(asked), len(maps)) == (1, 1)
-    assert [s for s, _ in sent] == ["BMS alerts paused"]
+    # The rise the list showed is still emailed, by section.
+    assert [s for s, _ in sent] == ["BMS alert: seats available", "BMS alerts paused"]
 
 
 def test_started_show_is_not_read(seats, monkeypatch):
     _, _, maps, _, serve_map = seats
+    _list(seats)
     serve_map(FULL)
 
     class Later(datetime):

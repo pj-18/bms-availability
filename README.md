@@ -1,6 +1,6 @@
 # bms-availability
 
-Checks BookMyShow every minute for the movies/theatres in
+Checks BookMyShow every 2 minutes for the movies/theatres in
 [`watches.json`](watches.json) and emails you when:
 
 - a **new show** appears with seats,
@@ -25,18 +25,20 @@ reads seat maps. You get an email when a run of 2 or more free seats includes on
 that wasn't free when that map was last read. An aisle breaks a run, and sections
 in `skip_sections` are ignored.
 
-- **Every minute** it reads the show list, which has a status per section (sold
-  out, almost full, filling fast, available) for every theatre.
-- **Two seat maps a minute** are read (`MAPS_PER_MINUTE` in `checker.py`). New
-  shows and shows whose status went up go first; the rest take turns, so with 12
-  shows each map is read about every 6 minutes. A few seats that open without
-  changing the section's status are only noticed on that show's turn.
-- The first map of a show already known is only remembered, not emailed.
+- **Every 2 minutes** it reads the show list, which has a status per section
+  (sold out, almost full, filling fast, available) for every theatre.
+- **A seat map is read only on a change:** a new show with seats, or a section
+  whose status went up. At most two a minute (`MAPS_PER_MINUTE` in
+  `checker.py`). A failed read is tried once more.
+- **Not noticed:** seats that open without changing a section's status. In a
+  section that stays open, seats that sold and were freed again since its last
+  map read may not be reported.
+- With no earlier map to compare with, the email names the section, not rows.
 - A seat freed by a cancelled payment looks the same as an unblocked one.
 - BookMyShow encrypts the map with a fixed key that its own page carries; reading
   it this way may go against its terms. If the key changes, update `SEAT_KEY`.
-- If a map can't be read, that check falls back to section alerts. After 30
-  minutes without any map, one email says so.
+- If a map can't be read, that check falls back to section alerts, and the
+  email says the rows couldn't be read.
 - It only reads: no login, no selecting, holding or booking seats.
 
 **Limits**
@@ -49,15 +51,15 @@ in `skip_sections` are ignored.
   hours after 21 requests in one run. If that happens here, you get one email,
   the wait is saved in `state.json`, and nothing is sent until it's over. On
   2026-12-23, reading 12 maps a minute got a 24-hour wait after 30 maps. The
-  current pace (2 maps and one request per date each minute) has not been tested
-  yet. To slow down, set the `LOOP_INTERVAL_SECONDS` repository variable
-  (e.g. `300`) and restart the run.
+  current pace (one request per date every 2 minutes, plus a map per change) has
+  not been tested yet. To slow down, set the `LOOP_INTERVAL_SECONDS` repository
+  variable (e.g. `300`) and restart the run.
 - Requests start at least 3 seconds apart.
 - A blocked date is skipped until the next check. A reply that can't be
   understood fails the check and is kept in `probe/`.
 
-**Dry run on GitHub** (3 checks, one minute apart, no email or secrets needed; add
-`-f checks=60` for an hour):
+**Dry run on GitHub** (3 checks, two minutes apart, no email or secrets needed; add
+`-f checks=30` for an hour):
 
 ```bash
 gh workflow run check.yml --ref <branch> -f dry_run=true
@@ -80,8 +82,8 @@ Use one entry per theatre. They all share one request per date for the show list
    ```
 
 3. Add the entries. `venue_slug` is in the theatre's page URL. Use `screen` or
-   `times` (earliest and latest start) to keep the list short: with fewer shows,
-   each map is read more often:
+   `times` (earliest and latest start) to keep the list short: fewer shows mean
+   fewer seat maps to read:
 
    ```json
    {
@@ -145,7 +147,7 @@ via [`notifier.py`](notifier.py). With `LOOP_INTERVAL_SECONDS` set it keeps
 refreshing in one process; otherwise it does a single pass.
 
 [`.github/workflows/check.yml`](.github/workflows/check.yml) starts **one
-runner that loops** (1 minute interval) for 5h50m — GitHub-hosted runners are
+runner that loops** (2 minute interval) for 5h50m — GitHub-hosted runners are
 hard-killed at **6 hours** — then triggers a fresh run of itself via
 `workflow_dispatch`, so coverage is near-continuous. A 30-minute cron is
 just a safety net to revive the chain if it ever breaks; a `concurrency`
@@ -251,7 +253,7 @@ failure just looks like "no shows yet," not an error.
 ## Things to know about the schedule
 
 - Cron is only the safety net; the loop interval is `LOOP_INTERVAL_SECONDS`
-  in `check.yml` (default 60). Cron is best-effort and can run late.
+  in `check.yml` (default 120). Cron is best-effort and can run late.
 - GitHub **automatically disables scheduled workflows** on a repo after
   60 days with no commits/pushes. A push to `main` (or manually
   re-enabling it from the Actions tab) turns it back on.
