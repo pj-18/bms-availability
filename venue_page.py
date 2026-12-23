@@ -58,8 +58,13 @@ def venue_url(watch: Watch, date_code: str) -> str:
     return f"{BASE}/buytickets/{watch.venue_slug}/cinema-{region}-{watch.venue_code}-MT/{date_code}"
 
 
+def _scraperapi_key() -> str:
+    # GitHub won't store an empty secret, so a blank one means "not set".
+    return os.environ.get("SCRAPERAPI_KEY", "").strip()
+
+
 def _fetch_scraperapi(url: str) -> str:
-    key = os.environ["SCRAPERAPI_KEY"]
+    key = _scraperapi_key()
     params = {"api_key": key, "url": url}
     country = os.environ.get("SCRAPERAPI_COUNTRY") or "in"
     if country != "none":
@@ -141,7 +146,7 @@ def fetch_pages(urls: list[str]) -> dict[str, str | PageError]:
     """HTML (or the error) for each URL."""
     if not urls:
         return {}
-    if os.environ.get("SCRAPERAPI_KEY"):
+    if _scraperapi_key():
         # In parallel so several dates still fit in one refresh interval.
         with ThreadPoolExecutor(max_workers=4) as pool:
             return dict(zip(urls, pool.map(_try_scraperapi, urls)))

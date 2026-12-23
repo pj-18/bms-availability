@@ -141,7 +141,7 @@ def test_blocked_date_keeps_the_others(env, monkeypatch):
 
 @pytest.mark.parametrize(
     "key, github, expected",
-    [("k", "true", "scraperapi"), ("", "true", "curl"), ("", "", "firefox")],
+    [("k", "true", "scraperapi"), ("", "true", "curl"), (" ", "true", "curl"), ("", "", "firefox")],
 )
 def test_which_fetcher_is_used(monkeypatch, key, github, expected):
     monkeypatch.setenv("SCRAPERAPI_KEY", key)
