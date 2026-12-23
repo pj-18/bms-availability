@@ -52,6 +52,16 @@ def _status(code: str) -> str:
     return STATUS_NAMES.get(code, f"open (status {code})")
 
 
+def _date(text: str) -> str:
+    """20261225 or 2026-12-25 -> Fri 25 Dec. Anything else is left as it is."""
+    for layout in ("%Y%m%d", "%Y-%m-%d"):
+        try:
+            return f"{datetime.strptime(text, layout):%a %d %b}"
+        except ValueError:
+            pass
+    return text
+
+
 def _describe(show: Show) -> str:
     if show.statuses:
         return ", ".join(f"{n}: {_status(c)}" for n, c in show.statuses.items())
@@ -193,7 +203,7 @@ def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
         rows = maps.get(show.id)
         key = f"{watch.event_code}|{show.id}"
         prev = state.get(key)
-        label = f"{show.venue_name} — {show.date} {show.show_time}" + (f" {show.screen}" if show.screen else "")
+        label = f"{show.venue_name} — {_date(show.date)}, {show.show_time}" + (f", {show.screen}" if show.screen else "")
         link = f"\n  {show.url}" if show.url else ""
         if watch.seats_together and rows is None:
             link = "\n  (The rows couldn't be read this time.)" + link

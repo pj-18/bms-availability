@@ -94,7 +94,8 @@ def test_opened_row_is_emailed_once(seats):
     checker.run_once([ROWS])
     checker.run_once([ROWS])
     assert len(sent) == 1
-    assert "[ROW OPENED]" in sent[0][1] and "PLATINUM row A: seats 20-22 (3 together)" in sent[0][1]
+    assert "[ROW OPENED] ALLU Cinemas — Thu 24 Dec, 11:10 PM, DOLBY CINEMA\n" in sent[0][1]
+    assert "PLATINUM row A: seats 20-22 (3 together)" in sent[0][1]
     assert f"/cinema-hyd-ALUC-MT/{DATE}" in sent[0][1]
 
 
@@ -105,6 +106,11 @@ def test_seats_that_open_again_are_emailed_again(seats):
         serve_map(layout)
         checker.run_once([ROWS])
     assert len(sent) == 2
+
+
+@pytest.mark.parametrize("text, shown", [("20261225", "Fri 25 Dec"), ("2026-12-25", "Fri 25 Dec"), ("Today", "Today")])
+def test_date_in_the_email(text, shown):
+    assert checker._date(text) == shown
 
 
 def test_lone_seats_and_skipped_section_are_quiet(seats):
