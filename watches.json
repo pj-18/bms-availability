@@ -11,5 +11,29 @@
     "dates": ["2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"],
     "seats_together": 2,
     "skip_sections": ["GOLD."]
+  },
+  {
+    "movie": "King",
+    "event_code": "ET00455480",
+    "region_code": "HYD",
+    "city": "Hyderabad",
+    "theatres": ["AMB Cinemas"],
+    "venue_code": "AMBH",
+    "venue_slug": "amb-cinemas-gachibowli",
+    "times": ["18:00", "23:30"],
+    "dates": ["2026-12-26", "2026-12-27"],
+    "seats_together": 2
+  },
+  {
+    "movie": "King",
+    "event_code": "ET00455480",
+    "region_code": "HYD",
+    "city": "Hyderabad",
+    "theatres": ["Prasads Multiplex"],
+    "venue_code": "PRHN",
+    "venue_slug": "prasads-multiplex-hyderabad",
+    "times": ["18:00", "23:30"],
+    "dates": ["2026-12-26", "2026-12-27"],
+    "seats_together": 2
   }
 ]
