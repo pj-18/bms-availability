@@ -13,11 +13,11 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: "Make 10 checks and report how many BookMyShow pages could be read (no email, no secrets)"
+        description: "Make 3 checks 5 minutes apart and list what was read (no email, no secrets)"
         type: boolean
         default: false
-      api_probe:
-        description: "Test whether BookMyShow's showtimes API answers: 12 requests, about a minute (no email)"
+      test_email:
+        description: "Only send a test email, to check the SMTP secrets"
         type: boolean
         default: false
 
@@ -51,28 +51,18 @@ jobs:
           playwright install --with-deps firefox
           python seat_client.py firefox
 
-      - name: Probe the showtimes API
-        if: inputs.api_probe
-        run: python api_probe.py
-
-      - name: Check without email
-        if: inputs.dry_run
+      - name: Send a test email
+        if: inputs.test_email
         env:
-          SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
-          SCRAPERAPI_COUNTRY: ${{ vars.SCRAPERAPI_COUNTRY }}
-          SCRAPERAPI_TIER: ${{ vars.SCRAPERAPI_TIER }}
-        run: python checker.py --dry-run --checks 10
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: python checker.py --test-email
 
-      # Probe screenshots, or pages the checker couldn't parse.
-      - name: Upload captured pages
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: probe
-          path: probe/
-          if-no-files-found: ignore
-
-      # state.json (shows already seen) must survive across runs.
+      # state.json (shows already seen, and any wait BookMyShow asked for)
+      # must survive across runs.
       - name: Restore state.json
         uses: actions/cache/restore@v4
         with:
@@ -81,17 +71,27 @@ jobs:
           restore-keys: |
             bms-state-
 
+      - name: Check without email
+        if: inputs.dry_run
+        run: python checker.py --dry-run --checks 3
+
+      # Probe screenshots, or replies the checker couldn't parse.
+      - name: Upload captured pages
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe
+          path: probe/
+          if-no-files-found: ignore
+
       # Refreshes every LOOP_INTERVAL_SECONDS for up to LOOP_MAX_SECONDS
       # (5h50m, leaving headroom under the 6h cap), logging uptime each
       # iteration and writing the total to the job summary.
       - name: Run check loop
-        if: ${{ !inputs.probe && !inputs.api_probe && !inputs.dry_run }}
+        if: ${{ !inputs.probe && !inputs.test_email && !inputs.dry_run }}
         env:
-          LOOP_INTERVAL_SECONDS: ${{ vars.LOOP_INTERVAL_SECONDS || '30' }}
+          LOOP_INTERVAL_SECONDS: ${{ vars.LOOP_INTERVAL_SECONDS || '300' }}
           LOOP_MAX_SECONDS: "21000"
-          SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
-          SCRAPERAPI_COUNTRY: ${{ vars.SCRAPERAPI_COUNTRY }}
-          SCRAPERAPI_TIER: ${{ vars.SCRAPERAPI_TIER }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
@@ -100,7 +100,7 @@ jobs:
         run: python checker.py
 
       - name: Save state.json
-        if: ${{ always() && !inputs.probe && !inputs.api_probe && !inputs.dry_run }}
+        if: ${{ always() && !inputs.probe && !inputs.test_email }}
         uses: actions/cache/save@v4
         with:
           path: state.json
@@ -109,7 +109,7 @@ jobs:
       # Only after a clean finish (not on failure/cancel, to avoid a
       # red-run loop or restarting something the user just cancelled).
       - name: Start the next run
-        if: ${{ success() && !inputs.probe && !inputs.api_probe && !inputs.dry_run }}
+        if: ${{ success() && !inputs.probe && !inputs.test_email && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run check.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"

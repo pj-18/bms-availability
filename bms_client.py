@@ -46,7 +46,7 @@ class Show:
     # seats available per price tier/category, e.g. {"Recliner": 12}.
     # BMS's showtimes API exposes counts per category, not individual rows.
     categories: dict[str, int] = field(default_factory=dict)
-    # Only set by venue_page.py: BookMyShow's status code per category, the
+    # Only set by showtimes_api.py: BookMyShow's status code per category, the
     # screen name and the booking link.
     statuses: dict[str, str] = field(default_factory=dict)
     screen: str = ""

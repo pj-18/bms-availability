@@ -1,0 +1,272 @@
+{
+ "data": {
+  "topStickyWidgets": [
+   {
+    "type": "horizontal-block-list",
+    "data": [
+     {
+      "id": "20261224",
+      "styleId": "date-selected"
+     },
+     {
+      "id": "20261225",
+      "styleId": "date-default"
+     },
+     {
+      "id": "20261226",
+      "styleId": "date-default"
+     },
+     {
+      "id": "20261227",
+      "styleId": "date-default"
+     },
+     {
+      "id": "20261228",
+      "styleId": "date-default"
+     },
+     {
+      "id": "20261229",
+      "styleId": "date-default"
+     },
+     {
+      "id": "20261230",
+      "styleId": "date-default"
+     },
+     {
+      "id": "20261231",
+      "styleId": "date-default"
+     }
+    ]
+   }
+  ],
+  "showtimeWidgets": [
+   {
+    "type": "adtech"
+   },
+   {
+    "type": "groupList",
+    "data": [
+     {
+      "type": "venueGroup",
+      "data": [
+       {
+        "type": "venue-card",
+        "additionalData": {
+         "venueCode": "GPRH",
+         "venueName": "GPR Multiplex: Nizampet, Hyderabad"
+        },
+        "showtimes": [
+         {
+          "title": "12:15 PM",
+          "screenAttr": "",
+          "additionalData": {
+           "sessionId": "37149",
+           "availStatus": "3",
+           "cutOffDateTime": "202612241245",
+           "showDateCode": "20261224",
+           "showDateTime": "202612241215",
+           "showTimeCode": "1215",
+           "showTime": "12:15 PM",
+           "categories": [
+            {
+             "priceCode": "0002",
+             "curPrice": "295.00",
+             "areaCatCode": "0000000002",
+             "availStatus": "3",
+             "priceDesc": "GOLD"
+            },
+            {
+             "priceCode": "0005",
+             "curPrice": "350.00",
+             "areaCatCode": "0000000003",
+             "availStatus": "0",
+             "priceDesc": "RECLINER"
+            }
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "type": "venue-card",
+        "additionalData": {
+         "venueCode": "ALUC",
+         "venueName": "ALLU Cinemas: Kokapet"
+        },
+        "showtimes": [
+         {
+          "title": "09:30 AM",
+          "screenAttr": "LASER 4K ATMOS",
+          "additionalData": {
+           "sessionId": "8149",
+           "availStatus": "1",
+           "cutOffDateTime": "202612240935",
+           "showDateCode": "20261224",
+           "showDateTime": "202612240930",
+           "showTimeCode": "0930",
+           "showTime": "09:30 AM",
+           "attributes": "LASER 4K ATMOS",
+           "categories": [
+            {
+             "priceCode": "0001",
+             "curPrice": "350.00",
+             "areaCatCode": "0000000002",
+             "availStatus": "0",
+             "priceDesc": "PLATINUM"
+            },
+            {
+             "priceCode": "0002",
+             "curPrice": "295.00",
+             "areaCatCode": "0000000003",
+             "availStatus": "1",
+             "priceDesc": "GOLD"
+            }
+           ]
+          }
+         },
+         {
+          "title": "12:25 PM",
+          "screenAttr": "LASER 4K ATMOS",
+          "additionalData": {
+           "sessionId": "8150",
+           "availStatus": "1",
+           "cutOffDateTime": "202612241230",
+           "showDateCode": "20261224",
+           "showDateTime": "202612241225",
+           "showTimeCode": "1225",
+           "showTime": "12:25 PM",
+           "attributes": "LASER 4K ATMOS",
+           "categories": [
+            {
+             "priceCode": "0001",
+             "curPrice": "350.00",
+             "areaCatCode": "0000000002",
+             "availStatus": "0",
+             "priceDesc": "PLATINUM"
+            },
+            {
+             "priceCode": "0002",
+             "curPrice": "295.00",
+             "areaCatCode": "0000000003",
+             "availStatus": "1",
+             "priceDesc": "GOLD"
+            }
+           ]
+          }
+         },
+         {
+          "title": "04:20 PM",
+          "screenAttr": "LASER 4K ATMOS",
+          "additionalData": {
+           "sessionId": "8152",
+           "availStatus": "1",
+           "cutOffDateTime": "202612241625",
+           "showDateCode": "20261224",
+           "showDateTime": "202612241620",
+           "showTimeCode": "1620",
+           "showTime": "04:20 PM",
+           "attributes": "LASER 4K ATMOS",
+           "categories": [
+            {
+             "priceCode": "0001",
+             "curPrice": "350.00",
+             "areaCatCode": "0000000002",
+             "availStatus": "0",
+             "priceDesc": "PLATINUM"
+            },
+            {
+             "priceCode": "0002",
+             "curPrice": "295.00",
+             "areaCatCode": "0000000003",
+             "availStatus": "1",
+             "priceDesc": "GOLD"
+            }
+           ]
+          }
+         },
+         {
+          "title": "07:25 PM",
+          "screenAttr": "LASER 4K ATMOS",
+          "additionalData": {
+           "sessionId": "8156",
+           "availStatus": "0",
+           "cutOffDateTime": "202612241930",
+           "showDateCode": "20261224",
+           "showDateTime": "202612241925",
+           "showTimeCode": "1925",
+           "showTime": "07:25 PM",
+           "attributes": "LASER 4K ATMOS",
+           "categories": [
+            {
+             "priceCode": "0001",
+             "curPrice": "350.00",
+             "areaCatCode": "0000000002",
+             "availStatus": "0",
+             "priceDesc": "PLATINUM"
+            },
+            {
+             "priceCode": "0002",
+             "curPrice": "295.00",
+             "areaCatCode": "0000000003",
+             "availStatus": "0",
+             "priceDesc": "GOLD"
+            }
+           ]
+          }
+         },
+         {
+          "title": "11:10 PM",
+          "screenAttr": "DOLBY CINEMA",
+          "additionalData": {
+           "sessionId": "8135",
+           "availStatus": "1",
+           "cutOffDateTime": "202612242315",
+           "showDateCode": "20261224",
+           "showDateTime": "202612242310",
+           "showTimeCode": "2310",
+           "showTime": "11:10 PM",
+           "attributes": "DOLBY CINEMA",
+           "categories": [
+            {
+             "priceCode": "0001",
+             "curPrice": "350.00",
+             "areaCatCode": "0000000002",
+             "availStatus": "0",
+             "priceDesc": "PLATINUM"
+            },
+            {
+             "priceCode": "0003",
+             "curPrice": "350.00",
+             "areaCatCode": "0000000004",
+             "availStatus": "0",
+             "priceDesc": "DIRECTOR CHOICE"
+            },
+            {
+             "priceCode": "0002",
+             "curPrice": "295.00",
+             "areaCatCode": "0000000003",
+             "availStatus": "0",
+             "priceDesc": "GOLD"
+            },
+            {
+             "priceCode": "0004",
+             "curPrice": "295.00",
+             "areaCatCode": "0000000005",
+             "availStatus": "1",
+             "priceDesc": "GOLD."
+            }
+           ]
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "info"
+   }
+  ]
+ }
+}

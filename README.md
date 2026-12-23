@@ -1,6 +1,6 @@
 # bms-availability
 
-Refreshes BookMyShow every 30 seconds for the movies/theatres in
+Checks BookMyShow every 5 minutes for the movies/theatres in
 [`watches.json`](watches.json) and emails you when:
 
 - a **new show** appears with seats,
@@ -9,41 +9,33 @@ Refreshes BookMyShow every 30 seconds for the movies/theatres in
   more seats free — e.g. blocked seats unblocked). This is per category
   (Recliner/Prime/…), **not per row or seat**.
 
-## Watching one cinema's page (current setup)
+## Watching one cinema (current setup)
 
-`watches.json` watches King on screen 1 of Allu Cinemas, using that cinema's
-own BookMyShow page ([`venue_page.py`](venue_page.py)): `venue_code`,
-`venue_slug` and `dates`, plus an optional `screen`.
+`watches.json` watches King in the Dolby Cinema (screen 1) at Allu Cinemas.
+[`showtimes_api.py`](showtimes_api.py) reads the showtimes API behind
+BookMyShow's Buy Tickets page: one request per date, every 5 minutes. It is
+used for watches with a `venue_code`, `venue_slug` and `dates`; `screen` is
+optional and matches the screen name the API gives (`DOLBY CINEMA`,
+`LASER 4K ATMOS`).
 
-**Not yet checked against the live site.** The page layout and the venue code
-`ALUC` match what other open-source projects read, but the seat-category fields
-are unconfirmed. Do a dry run first. If the page can't be read, the run fails and keeps the page in
-`probe/` so the parser can be fixed.
+- **It's unofficial and can stop working.** BookMyShow refuses plain Python
+  clients, so requests go through `curl_cffi`, which connects like Safari. On
+  2026-12-23 that got 3 of 3 answers from a GitHub runner. BookMyShow's own
+  pages, opened with `curl_cffi` or a browser, were mostly blocked there.
+- **Too many requests gets you locked out.** Another project was told to wait 24
+  hours after 21 requests in one run. If that happens here, you get one email,
+  the wait is saved in `state.json`, and nothing is sent until it's over. Think
+  about that before lowering the `LOOP_INTERVAL_SECONDS` repository variable.
+- A blocked date is skipped until the next check. A reply that can't be
+  understood fails the check and is kept in `probe/`.
 
-BookMyShow blocks GitHub's runners. On 2026-12-23 plain requests, Chromium,
-Firefox and `curl_cffi` were all refused there (`curl_cffi`: 0 of 40 pages). So:
-
-- **A computer on a home connection (untested so far):**
-  `pip install -r requirements.txt`, `python -m playwright install firefox`,
-  then `python checker.py --dry-run`. To keep checking, put the SMTP settings in
-  `.env` (see `.env.example`), set `LOOP_INTERVAL_SECONDS=30` and
-  `LOOP_MAX_SECONDS`, and run `python checker.py`.
-- **GitHub Actions + [ScraperAPI](https://www.scraperapi.com/) (untested):** add
-  the repo secret `SCRAPERAPI_KEY`. This goes around BookMyShow's block, which
-  may break their terms. Without a key the workflow tries `curl_cffi`.
-
-ScraperAPI limits: its docs list India addresses (`country_code=in`, the default
-here) only for the Business plan and up. The optional repository variables
-`SCRAPERAPI_COUNTRY` (`none` to leave it out) and `SCRAPERAPI_TIER` (`premium`
-or `ultra_premium`) change the request. Four dates every 30 seconds is about
-11,500 requests a day; raise the `LOOP_INTERVAL_SECONDS` variable to spend fewer
-credits.
-
-**Dry run on GitHub** (10 checks, no email, so SMTP secrets aren't needed):
+**Dry run on GitHub** (3 checks, 5 minutes apart, no email or secrets needed):
 
 ```bash
 gh workflow run check.yml --ref <branch> -f dry_run=true
 ```
+
+**Test the email settings:** the same command with `-f test_email=true`.
 
 ## Choosing what to track
 
@@ -85,7 +77,7 @@ via [`notifier.py`](notifier.py). With `LOOP_INTERVAL_SECONDS` set it keeps
 refreshing in one process; otherwise it does a single pass.
 
 [`.github/workflows/check.yml`](.github/workflows/check.yml) starts **one
-runner that loops** (30 s interval) for 5h50m — GitHub-hosted runners are
+runner that loops** (5 minute interval) for 5h50m — GitHub-hosted runners are
 hard-killed at **6 hours** — then triggers a fresh run of itself via
 `workflow_dispatch`, so coverage is near-continuous. A 30-minute cron is
 just a safety net to revive the chain if it ever breaks; a `concurrency`
@@ -191,12 +183,12 @@ failure just looks like "no shows yet," not an error.
 ## Things to know about the schedule
 
 - Cron is only the safety net; the loop interval is `LOOP_INTERVAL_SECONDS`
-  in `check.yml` (default 30). Cron is best-effort and can run late.
+  in `check.yml` (default 300). Cron is best-effort and can run late.
 - GitHub **automatically disables scheduled workflows** on a repo after
   60 days with no commits/pushes. A push to `main` (or manually
   re-enabling it from the Actions tab) turns it back on.
-- To change the check frequency, edit `LOOP_INTERVAL_SECONDS` in
-  `.github/workflows/check.yml`.
+- To change the check frequency, set the repository variable
+  `LOOP_INTERVAL_SECONDS`.
 - To pause checks entirely (e.g. once tickets are booked), disable the
   workflow from the Actions tab (`... → Disable workflow`) and cancel the
   current run — cancelling doesn't restart it.
@@ -208,7 +200,7 @@ failure just looks like "no shows yet," not an error.
 | `watches.json` | What to track: movies, BMS event/region codes, cities, theatres |
 | `config.py` | Loads/validates `watches.json` |
 | `bms_client.py` | Talks to BookMyShow's showtimes API (watches without `venue_code`) |
-| `venue_page.py` | Fetches and parses a cinema's page (watches with `venue_code`) |
+| `showtimes_api.py` | Reads one cinema's shows from the showtimes API (watches with `venue_code`) |
 | `notifier.py` | Sends the email |
 | `state.py` | Reads/writes `state.json` (what's already been seen) |
 | `checker.py` | Check pass + optional refresh loop; emails on new/available/released seats |

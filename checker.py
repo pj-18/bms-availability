@@ -7,8 +7,12 @@
 Single pass by default (fits a cron job). Set LOOP_INTERVAL_SECONDS and
 LOOP_MAX_SECONDS to keep one process refreshing in a loop instead — see
 .github/workflows/check.yml. `--dry-run` prints every show it read and what it
-would email, and neither sends nor saves state; `--checks N` repeats that N
-times to measure how often BookMyShow can be read."""
+would email, and neither sends nor saves what it saw; `--checks N` repeats that
+N times to measure how often BookMyShow can be read. `--test-email` only sends a
+test email.
+
+If BookMyShow says "too many requests", the wait it asks for is saved in
+state.json and nothing is sent until it is over, not even by a later run."""
 
 import argparse
 import logging
@@ -16,12 +20,13 @@ import os
 import signal
 import sys
 import time
+from datetime import datetime, timezone
 
 from bms_client import Show, extract_shows, fetch_raw_showtimes
 from config import Watch, load_watches
 from notifier import is_configured, send_email
 from state import load_state, save_state
-from venue_page import FatalFetchError, fetch_venue_shows, page_counts
+from showtimes_api import RateLimited, counts_summary, fetch_api_shows
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bms-checker")
@@ -29,11 +34,14 @@ log = logging.getLogger("bms-checker")
 # Seat-count increase in a category needed to alert (decreases never alert).
 MIN_SEAT_INCREASE = 1
 MAX_CONSECUTIVE_FAILURES = 10
+DEFAULT_INTERVAL = 300
+PAUSE_KEY = "_paused"
+# BookMyShow's own labels, checked against a real reply on 2026-12-23.
+STATUS_NAMES = {"0": "sold out", "1": "almost full", "2": "filling fast", "3": "available"}
 
 
 def _status(code: str) -> str:
-    # What the codes above 0 mean is unconfirmed, so show them as they are.
-    return "sold out" if code == "0" else f"open (status {code})"
+    return STATUS_NAMES.get(code, f"open (status {code})")
 
 
 def _describe(show: Show) -> str:
@@ -57,19 +65,43 @@ def _released(prev: dict, show: Show) -> list[str]:
     return list(changes.values())
 
 
-def _fetch_shows(watch: Watch, capture: bool) -> tuple[list[Show], bool]:
+def _paused_until(state: dict) -> datetime | None:
+    pause = state.get(PAUSE_KEY)
+    until = datetime.fromisoformat(pause["until"]) if pause else None
+    return until if until and until > datetime.now(timezone.utc) else None
+
+
+def _announce_pause() -> None:
+    """Emails once per pause; if that fails, the next pass tries again."""
+    state = load_state()
+    if state[PAUSE_KEY]["emailed"]:
+        return
+    try:
+        send_email("BMS alerts paused", f"{state[PAUSE_KEY]['reason']}. No seat alerts until then.")
+    except Exception:
+        log.exception("Failed to send the pause email; will retry next pass")
+        return
+    state[PAUSE_KEY]["emailed"] = True
+    save_state(state)
+
+
+def _fetch_shows(watch: Watch) -> tuple[list[Show], bool]:
     if watch.venue_code:
-        return fetch_venue_shows(watch, capture)
+        return fetch_api_shows(watch)
     data = fetch_raw_showtimes(watch.event_code, watch.region_code)
     return extract_shows(data, watch.theatres), True
 
 
-def _check_watch(watch: Watch, state: dict, capture: bool = False) -> tuple[bool, list[str]]:
+def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
     """Returns (fetch_ok, alert_lines). Mutates `state` with current values."""
     try:
-        shows, ok = _fetch_shows(watch, capture)
-    except FatalFetchError:
-        raise
+        shows, ok = _fetch_shows(watch)
+    except RateLimited as exc:
+        log.error("%s", exc)
+        shows, ok = exc.shows, False
+        state[PAUSE_KEY] = {"until": exc.until.isoformat(), "reason": str(exc), "emailed": False}
+        # Saved right away: the wait must hold even if this pass fails later.
+        save_state({**load_state(), PAUSE_KEY: state[PAUSE_KEY]})
     except Exception:
         log.exception("Failed to fetch showtimes for %s (%s)", watch.movie, watch.city)
         return False, []
@@ -115,20 +147,30 @@ def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
     email couldn't be sent (state is then not saved, so the alert is
     retried next pass)."""
     watches = watches if watches is not None else load_watches()
-    # A dry run ignores saved state so it lists everything it can read.
-    state = {} if dry_run else load_state()
+    state = load_state()
+    if until := _paused_until(state):
+        log.info("Not checking: BookMyShow asked us to wait until %s", until.isoformat(timespec="minutes"))
+        if not dry_run:
+            _announce_pause()
+        return True
+    state.pop(PAUSE_KEY, None)
+    if dry_run:
+        state = {}  # so it lists everything it can read
     ok = True
     sections = []
 
     for watch in watches:
-        fetched, alerts = _check_watch(watch, state, capture=dry_run)
+        fetched, alerts = _check_watch(watch, state)
         ok = ok and fetched
         if alerts:
             sections.append(f"{watch.movie} ({watch.city}):\n" + "\n".join(alerts))
+        if PAUSE_KEY in state:
+            break
 
     if dry_run:
-        for show in state.values():
-            log.info("Read: %s", show)
+        for key, show in state.items():
+            if key != PAUSE_KEY:
+                log.info("Read: %s", show)
         log.info("Dry run, nothing sent. The email would be:\n%s", "\n\n".join(sections) or "(none)")
         return ok
 
@@ -141,13 +183,15 @@ def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
         log.info("Sent notification email (%d movie section(s))", len(sections))
 
     save_state(state)
+    if PAUSE_KEY in state:
+        _announce_pause()
     return ok
 
 
 def run_loop(interval: float, max_runtime: float, run=run_once, sleep=time.sleep, clock=time.monotonic) -> int:
     """Starts `run` every `interval` seconds until `max_runtime` has elapsed.
     Transient failures are logged and tolerated; MAX_CONSECUTIVE_FAILURES in
-    a row, or a FatalFetchError, returns 1 so the workflow run shows red."""
+    a row return 1 so the workflow run shows red."""
     start = clock()
     iteration = 0
     failures = 0
@@ -158,12 +202,7 @@ def run_loop(interval: float, max_runtime: float, run=run_once, sleep=time.sleep
         while clock() - start < max_runtime:
             iteration += 1
             began = clock()
-            try:
-                ok = run()
-            except FatalFetchError as exc:
-                log.error("Stopping: %s", exc)
-                reason, code = str(exc), 1
-                break
+            ok = run()
             failures = 0 if ok else failures + 1
             took = clock() - began
             uptime = clock() - start
@@ -180,6 +219,7 @@ def run_loop(interval: float, max_runtime: float, run=run_once, sleep=time.sleep
 
     uptime = clock() - start
     summary = f"Ran {int(uptime // 3600)}h{int(uptime % 3600 // 60):02d}m, {iteration} check(s). Stopped: {reason}."
+    summary += f" BookMyShow requests: {counts_summary()}."
     log.info(summary)
     _write_job_summary(summary)
     return code
@@ -187,20 +227,21 @@ def run_loop(interval: float, max_runtime: float, run=run_once, sleep=time.sleep
 
 def run_dry(checks: int, interval: float, sleep=time.sleep, clock=time.monotonic) -> int:
     """Repeats a dry run and reports how often everything could be read.
-    Returns 0 if at least half the checks read every page."""
+    Returns 0 if at least half the checks went well and none was rate-limited."""
     complete = 0
     for i in range(checks):
         began = clock()
         complete += run_once(dry_run=True)
+        if paused := _paused_until(load_state()) is not None:
+            break
         if i < checks - 1:
             sleep(max(0, interval - (clock() - began)))
-    summary = (
-        f"{complete} of {checks} check(s) read everything. Pages: {page_counts['read']} read, "
-        f"{page_counts['blocked']} blocked, {page_counts['failed']} failed."
-    )
+    summary = f"{complete} of {checks} check(s) went well. BookMyShow requests: {counts_summary()}."
+    if paused:
+        summary += f" {load_state()[PAUSE_KEY]['reason']}."
     log.info(summary)
     _write_job_summary(summary)
-    return 0 if complete * 2 >= checks else 1
+    return 0 if complete * 2 >= checks and not paused else 1
 
 
 def _write_job_summary(text: str) -> None:
@@ -225,18 +266,19 @@ def _cli(dry_run: bool = False, checks: int = 1) -> int:
     if interval and not dry_run:
         signal.signal(signal.SIGTERM, _on_sigterm)
         return run_loop(float(interval), float(os.environ.get("LOOP_MAX_SECONDS", "21000")))
-    try:
-        if dry_run:
-            return run_dry(checks, float(interval or 30))
-        return 0 if run_once() else 1
-    except FatalFetchError as exc:
-        log.error("%s", exc)
-        return 1
+    if dry_run:
+        return run_dry(checks, float(interval or DEFAULT_INTERVAL))
+    return 0 if run_once() else 1
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--checks", type=int, default=1, help="with --dry-run: how many checks to make")
+    parser.add_argument("--test-email", action="store_true", help="only send a test email")
     args = parser.parse_args()
+    if args.test_email:
+        send_email("[TEST] BMS alerts", "Email from the BookMyShow checker works.")
+        log.info("Test email sent")
+        sys.exit(0)
     sys.exit(_cli(args.dry_run, args.checks))
