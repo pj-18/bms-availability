@@ -76,7 +76,7 @@ def test_real_reply():
 
 
 def test_watches_json_matches_the_real_reply():
-    (watch,) = load_watches()
+    watch = next(w for w in load_watches() if w.venue_code == "ALUC")
     shows = api._on_screen(watch, api.parse_reply(REPLY, watch, DATE))
     assert [s.show_time for s in shows] == ["11:10 PM"]
 

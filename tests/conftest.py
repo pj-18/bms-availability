@@ -14,4 +14,6 @@ def isolated(monkeypatch):
 
     monkeypatch.setattr(showtimes_api.curl, "get", refuse)
     monkeypatch.setattr(seat_map.curl, "post", refuse)
+    monkeypatch.setattr(showtimes_api, "SPACING", 0)
     monkeypatch.setattr(checker, "_listings", {})
+    monkeypatch.setattr(checker, "_wanted_maps", {})

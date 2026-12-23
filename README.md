@@ -1,6 +1,6 @@
 # bms-availability
 
-Checks BookMyShow every 5 minutes for the movies/theatres in
+Checks BookMyShow every minute for the movies/theatres in
 [`watches.json`](watches.json) and emails you when:
 
 - a **new show** appears with seats,
@@ -21,17 +21,17 @@ optional and matches the screen name the API gives (`DOLBY CINEMA`,
 `LASER 4K ATMOS`).
 
 **Rows and seats.** With `"seats_together": 2`, [`seat_map.py`](seat_map.py) also
-reads each show's seat map every 5 minutes, and the show list only every 30
-minutes. You get an email when a run of 2 or more free seats includes one that
-wasn't free at the last check. An aisle breaks a run, and sections in
-`skip_sections` are ignored.
+reads each show's seat map every minute, and the show list only every 30
+minutes (every minute while a watched date has no shows yet). You get an email
+when a run of 2 or more free seats includes one that wasn't free at the last
+check. An aisle breaks a run, and sections in `skip_sections` are ignored.
 
 - The first map of a show already known is only remembered, not emailed.
 - A seat freed by a cancelled payment looks the same as an unblocked one.
 - BookMyShow encrypts the map with a fixed key that its own page carries; reading
   it this way may go against its terms. If the key changes, update `SEAT_KEY`.
-- If a map can't be read, that check falls back to section alerts. After 6 checks
-  in a row without any map, one email says so.
+- If a map can't be read, that check falls back to section alerts. After 30
+  minutes without any map, one email says so.
 - It only reads: no login, no selecting, holding or booking seats.
 
 **Limits**
@@ -42,18 +42,62 @@ wasn't free at the last check. An aisle breaks a run, and sections in
   pages, opened with `curl_cffi` or a browser, were mostly blocked there.
 - **Too many requests gets you locked out.** Another project was told to wait 24
   hours after 21 requests in one run. If that happens here, you get one email,
-  the wait is saved in `state.json`, and nothing is sent until it's over. Think
-  about that before lowering the `LOOP_INTERVAL_SECONDS` repository variable.
+  the wait is saved in `state.json`, and nothing is sent until it's over. The
+  one-minute interval makes this more likely: 12 shows are ~730 requests an
+  hour. To slow down, set the `LOOP_INTERVAL_SECONDS` repository variable (e.g.
+  `300`) and restart the run.
+- Requests start at least 3 seconds apart, and at most 15 seat maps are read per
+  check. With more shows than that, they take turns.
 - A blocked date is skipped until the next check. A reply that can't be
   understood fails the check and is kept in `probe/`.
 
-**Dry run on GitHub** (3 checks, 5 minutes apart, no email or secrets needed):
+**Dry run on GitHub** (3 checks, one minute apart, no email or secrets needed; add
+`-f checks=60` for an hour):
 
 ```bash
 gh workflow run check.yml --ref <branch> -f dry_run=true
 ```
 
 **Test the email settings:** the same command with `-f test_email=true`.
+
+## Tracking a new movie
+
+Use one entry per theatre. They all share one request per date for the show list.
+
+1. Copy the event code (`ET00...`) from the movie's BookMyShow page. Languages and
+   formats (2D, IMAX, Dolby) can have separate codes, and each needs its own
+   entries.
+2. List the theatres showing it, with their `venue_code`, screens, times and
+   section names. Before bookings open, use a movie that is on sale to get these:
+
+   ```bash
+   python checker.py --cinemas ET00455480 HYD 2026-12-26
+   ```
+
+3. Add the entries. `venue_slug` is in the theatre's page URL. Use `screen` or
+   `times` (earliest and latest start) to stay at 15 shows or fewer in total:
+
+   ```json
+   {
+     "movie": "King",
+     "event_code": "ET00455480",
+     "region_code": "HYD",
+     "city": "Hyderabad",
+     "theatres": ["ALLU Cinemas"],
+     "venue_code": "ALUC",
+     "venue_slug": "allu-cinemas-kokapet",
+     "dates": ["2026-12-26", "2026-12-27"],
+     "times": ["17:00", "23:30"],
+     "seats_together": 2
+   }
+   ```
+
+4. Merge to `main`, then cancel the current run and start a new one. A running
+   loop keeps the old `watches.json` for up to 5h50m.
+
+You get a `[NEW]` email when a theatre's shows first appear with seats, and
+`[ROW OPENED]` when seats open after that. Only Hyderabad is set up; another city
+needs a line in `REGIONS` in [`showtimes_api.py`](showtimes_api.py).
 
 ## Choosing what to track
 
@@ -95,7 +139,7 @@ via [`notifier.py`](notifier.py). With `LOOP_INTERVAL_SECONDS` set it keeps
 refreshing in one process; otherwise it does a single pass.
 
 [`.github/workflows/check.yml`](.github/workflows/check.yml) starts **one
-runner that loops** (5 minute interval) for 5h50m — GitHub-hosted runners are
+runner that loops** (1 minute interval) for 5h50m — GitHub-hosted runners are
 hard-killed at **6 hours** — then triggers a fresh run of itself via
 `workflow_dispatch`, so coverage is near-continuous. A 30-minute cron is
 just a safety net to revive the chain if it ever breaks; a `concurrency`
@@ -104,7 +148,7 @@ group stops runs overlapping. `state.json` is carried between runs via
 
 To see how long a runner actually lasted, open the run's **summary** page
 (total uptime, number of checks, why it stopped) or the per-iteration
-`uptime=…` log lines. 10 consecutive failed fetches make the run exit
+`uptime=…` log lines. 50 minutes of nothing but failed checks make the run exit
 non-zero (red) — turn on GitHub's own "notify me when a workflow fails"
 setting (see below).
 
@@ -201,7 +245,7 @@ failure just looks like "no shows yet," not an error.
 ## Things to know about the schedule
 
 - Cron is only the safety net; the loop interval is `LOOP_INTERVAL_SECONDS`
-  in `check.yml` (default 300). Cron is best-effort and can run late.
+  in `check.yml` (default 60). Cron is best-effort and can run late.
 - GitHub **automatically disables scheduled workflows** on a repo after
   60 days with no commits/pushes. A push to `main` (or manually
   re-enabling it from the Actions tab) turns it back on.

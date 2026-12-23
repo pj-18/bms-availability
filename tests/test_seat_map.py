@@ -74,7 +74,7 @@ def test_real_map():
 
 
 def test_watches_json_reads_rows_except_the_lower_gold():
-    (watch,) = load_watches()
+    watch = next(w for w in load_watches() if w.venue_code == "ALUC")
     assert watch.seats_together == 2 and watch.skip_sections == ["GOLD."]
 
 
@@ -164,13 +164,27 @@ def test_unreadable_map_falls_back_to_the_section(seats):
     assert sent == []
 
 
-def test_long_failure_is_emailed_once(seats):
+def _at(monkeypatch, minutes):
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (datetime(2026, 12, 24, 4, 0, tzinfo=timezone.utc) + timedelta(minutes=minutes)).astimezone(tz)
+
+    monkeypatch.setattr(checker, "datetime", Now)
+
+
+def test_long_failure_is_emailed_once(seats, monkeypatch):
     sent, _, _, _, serve_map = seats
     _known(seats)
     serve_map(api.BlockedReply("blocked: HTTP 403"))
-    for _ in range(checker.UNREAD_LIMIT + 3):
+    for minute in range(30):
+        _at(monkeypatch, minute)
         checker.run_once([ROWS])
-    assert len(sent) == 1 and "[ROWS UNAVAILABLE]" in sent[0][1]
+    assert sent == []
+    for minute in range(30, 40):
+        _at(monkeypatch, minute)
+        checker.run_once([ROWS])
+    assert len(sent) == 1 and "[ROWS UNAVAILABLE] ALLU Cinemas" in sent[0][1]
 
 
 def test_rate_limit_on_a_map_stops_everything(seats):

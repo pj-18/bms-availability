@@ -11,39 +11,53 @@ LOOP_MAX_SECONDS to keep one process refreshing in a loop instead — see
 .github/workflows/check.yml. `--dry-run` prints every show it read and what it
 would email, and neither sends nor saves what it saw; `--checks N` repeats that
 N times to measure how often BookMyShow can be read. `--test-email` only sends a
-test email.
+test email. `--cinemas EVENT_CODE REGION DATE` lists the cinemas showing a movie,
+with what a watches.json entry needs.
 
 If BookMyShow says "too many requests", the wait it asks for is saved in
 state.json and nothing is sent until it is over, not even by a later run."""
 
 import argparse
 import logging
+import math
 import os
 import signal
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bms_client import Show, extract_shows, fetch_raw_showtimes
 from config import Watch, load_watches
 from notifier import is_configured, send_email
 from state import load_state, save_state
 from seat_map import opened, read_seat_maps
-from showtimes_api import IST, RateLimited, counts_summary, fetch_api_shows
+from showtimes_api import (
+    IST,
+    RateLimited,
+    ReplyError,
+    counts_summary,
+    fetch_api_shows,
+    fetch_date,
+    list_cinemas,
+    start_check,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bms-checker")
 
 # Seat-count increase in a category needed to alert (decreases never alert).
 MIN_SEAT_INCREASE = 1
-MAX_CONSECUTIVE_FAILURES = 10
-DEFAULT_INTERVAL = 300
+MAX_FAILING_TIME = 3000  # seconds of nothing but failed checks before the run stops
+DEFAULT_INTERVAL = 60
 PAUSE_KEY = "_paused"
 # With seat maps, the show list is only read this often (seconds): it is just
 # needed for new shows and when a seat map can't be read.
 RELIST_AFTER = 1750
-# Checks in a row without any seat map before an email says so.
-UNREAD_LIMIT = 6
+# Seconds without any seat map before an email says so.
+UNREAD_LIMIT = 1800
+# Seat maps read per check, over all watches. With more shows than this, they
+# take turns, so a busy opening day can't multiply the requests.
+MAX_MAPS = 15
 # BookMyShow's own labels, checked against a real reply on 2026-12-23.
 STATUS_NAMES = {"0": "sold out", "1": "almost full", "2": "filling fast", "3": "available"}
 
@@ -110,15 +124,33 @@ def _pause(state: dict, exc: RateLimited) -> None:
     save_state({**load_state(), PAUSE_KEY: state[PAUSE_KEY]})
 
 
-_listings: dict[tuple, tuple[float, list[Show]]] = {}
+_listings: dict[str, tuple[float, list[Show]]] = {}
+# For taking turns: how many maps each watch wants, and how many are left.
+_wanted_maps: dict[str, int] = {}
+_turn = {"check": 0, "left": MAX_MAPS}
 
 
-def _listing_key(watch: Watch) -> tuple:
-    return watch.event_code, watch.venue_code, watch.screen
+def _watch_key(watch: Watch) -> str:
+    return "|".join([watch.event_code, watch.venue_code, watch.screen, *watch.times, *watch.dates])
+
+
+def _due(watch: Watch, shows: list[Show]) -> list[Show]:
+    """The shows whose seat map is read in this check: all of them, unless the
+    watches together want more than MAX_MAPS."""
+    _wanted_maps[_watch_key(watch)] = len(shows)
+    before = 0
+    for key, count in _wanted_maps.items():
+        if key == _watch_key(watch):
+            break
+        before += count
+    turns = math.ceil(sum(_wanted_maps.values()) / MAX_MAPS)
+    due = [s for i, s in enumerate(shows, before) if (i + _turn["check"]) % turns == 0][: _turn["left"]]
+    _turn["left"] -= len(due)
+    return due
 
 
 def _recent_listing(watch: Watch) -> list[Show] | None:
-    read_at, shows = _listings.get(_listing_key(watch), (0, None))
+    read_at, shows = _listings.get(_watch_key(watch), (0, None))
     return shows if shows and time.monotonic() - read_at < RELIST_AFTER else None
 
 
@@ -135,23 +167,31 @@ def _fetch_shows(watch: Watch) -> tuple[list[Show], bool]:
             show.available = any(c != "0" for c in show.statuses.values())
         today = datetime.now(IST).strftime("%Y%m%d")
         if watch.seats_together and ok and {s.date for s in shows} >= {d for d in watch.dates if d >= today}:
-            _listings[_listing_key(watch)] = time.monotonic(), shows
+            _listings[_watch_key(watch)] = time.monotonic(), shows
         else:  # a date is missing, so ask again next time
-            _listings.pop(_listing_key(watch), None)
+            _listings.pop(_watch_key(watch), None)
         return shows, ok
     data = fetch_raw_showtimes(watch.event_code, watch.region_code)
     return extract_shows(data, watch.theatres), True
 
 
-def _read_rows(watch: Watch, shows: list[Show], listed_now: bool, state: dict) -> tuple[list[Show], dict, list[str]]:
-    """(shows, {show id: rows in the watched sections}, alert_lines). If a map
-    can't be read, the shows are listed again so section alerts can stand in."""
-    maps, limited = read_seat_maps(watch, shows)
+def _venue(watch: Watch) -> str:
+    return ", ".join(watch.theatres) or watch.venue_code
+
+
+def _read_rows(
+    watch: Watch, shows: list[Show], due: list[Show], listed: set[str], state: dict
+) -> tuple[list[Show], set[str], dict, list[str]]:
+    """(shows, ids of those listed in this check, {show id: rows in the watched
+    sections}, alert_lines). If a map can't be read, the shows are listed again
+    so section alerts can stand in."""
+    maps, limited = read_seat_maps(watch, due)
     if limited:
         _pause(state, limited)
-    elif len(maps) < len(shows) and not listed_now:
+    elif len(maps) < len(due) and not listed:
         try:
             newer, _ = _fetch_shows(watch)
+            listed = {s.id for s in newer}
             shows = list({s.id: s for s in [*shows, *newer]}.values())
         except RateLimited as exc:
             _pause(state, exc)
@@ -159,18 +199,20 @@ def _read_rows(watch: Watch, shows: list[Show], listed_now: bool, state: dict) -
             log.exception("Failed to list the shows again")
 
     alerts = []
-    unread_key = f"_unread|{watch.event_code}"
-    if maps:
+    unread_key = f"_unread|{_watch_key(watch)}"
+    if maps or limited:
         state.pop(unread_key, None)
-    elif not limited:
-        state[unread_key] = state.get(unread_key, 0) + 1
-        if state[unread_key] == UNREAD_LIMIT:
+    elif due:
+        now = datetime.now(timezone.utc)
+        unread = state.setdefault(unread_key, {"since": now.isoformat(), "emailed": False})
+        if not unread["emailed"] and now - datetime.fromisoformat(unread["since"]) >= timedelta(seconds=UNREAD_LIMIT):
+            unread["emailed"] = True
             alerts.append(
-                f"[ROWS UNAVAILABLE] The seat maps couldn't be read {UNREAD_LIMIT} checks in a row. "
+                f"[ROWS UNAVAILABLE] {_venue(watch)}: the seat maps couldn't be read for {UNREAD_LIMIT // 60} minutes. "
                 "Alerts name only the section until they can be."
             )
     rows = {i: [r for r in m if r.section not in watch.skip_sections] for i, m in maps.items()}
-    return shows, rows, alerts
+    return shows, listed, rows, alerts
 
 
 def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
@@ -188,21 +230,28 @@ def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
     if watch.seats_together:
         shows = [s for s in shows if _upcoming(s)]
     if not shows:
+        _wanted_maps.pop(_watch_key(watch), None)
         if ok:
-            log.info("No shows found yet for %s in %s", watch.movie, watch.city)
+            log.info("No shows found yet for %s at %s", watch.movie, _venue(watch) or watch.city)
         else:
-            log.error("Couldn't read any shows for %s in %s", watch.movie, watch.city)
+            log.error("Couldn't read any shows for %s at %s", watch.movie, _venue(watch) or watch.city)
         return ok, []
 
     alerts, maps = [], {}
+    listed, due = set() if recent else {s.id for s in shows}, shows
     if watch.seats_together and PAUSE_KEY not in state:
-        shows, maps, alerts = _read_rows(watch, shows, recent is None, state)
+        due = _due(watch, shows)
+        shows, listed, maps, alerts = _read_rows(watch, shows, due, listed, state)
         ok = ok and PAUSE_KEY not in state
 
+    due_ids = {s.id for s in due}
     for show in shows:
         rows = maps.get(show.id)
-        key = f"{watch.event_code}|{show.id}"
+        # Session numbers are only unique within a cinema.
+        key = "|".join(filter(None, (watch.event_code, watch.venue_code, show.id)))
         prev = state.get(key)
+        if prev is not None and rows is None and show.id not in due_ids & listed:
+            continue  # nothing newer than what we already know
         label = f"{show.venue_name} — {_date(show.date)}, {show.show_time}" + (f", {show.screen}" if show.screen else "")
         link = f"\n  {show.url}" if show.url else ""
         if watch.seats_together and rows is None:
@@ -242,7 +291,10 @@ def _check_watch(watch: Watch, state: dict) -> tuple[bool, list[str]]:
         elif prev and "free_seats" in prev:
             state[key]["free_seats"] = prev["free_seats"]
 
-    log.info("Checked %d show(s) for %s in %s, %d alert(s)", len(shows), watch.movie, watch.city, len(alerts))
+    log.info(
+        "Checked %d show(s) for %s at %s, %d map(s) read, %d alert(s)",
+        len(shows), watch.movie, _venue(watch) or watch.city, len(maps), len(alerts),
+    )
     return ok, alerts
 
 
@@ -262,6 +314,8 @@ def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
         state = {}  # so it lists everything it can read
     ok = True
     sections = []
+    start_check()
+    _turn.update(check=_turn["check"] + 1, left=MAX_MAPS)
 
     for watch in watches:
         fetched, alerts = _check_watch(watch, state)
@@ -294,11 +348,11 @@ def run_once(watches: list[Watch] | None = None, dry_run: bool = False) -> bool:
 
 def run_loop(interval: float, max_runtime: float, run=run_once, sleep=time.sleep, clock=time.monotonic) -> int:
     """Starts `run` every `interval` seconds until `max_runtime` has elapsed.
-    Transient failures are logged and tolerated; MAX_CONSECUTIVE_FAILURES in
-    a row return 1 so the workflow run shows red."""
+    Transient failures are logged and tolerated; nothing but failures for
+    MAX_FAILING_TIME returns 1 so the workflow run shows red."""
     start = clock()
     iteration = 0
-    failures = 0
+    failing_since = None
     code = 0
     reason = "max_runtime"
 
@@ -307,15 +361,15 @@ def run_loop(interval: float, max_runtime: float, run=run_once, sleep=time.sleep
             iteration += 1
             began = clock()
             ok = run()
-            failures = 0 if ok else failures + 1
+            failing_since = None if ok else began if failing_since is None else failing_since
             took = clock() - began
             uptime = clock() - start
             log.info(
                 "uptime=%dh%02dm iteration=%d ok=%s took=%.0fs",
                 uptime // 3600, uptime % 3600 // 60, iteration, ok, took,
             )
-            if failures >= MAX_CONSECUTIVE_FAILURES:
-                reason, code = f"{failures} consecutive failures", 1
+            if failing_since is not None and clock() - failing_since >= MAX_FAILING_TIME:
+                reason, code = f"every check failed for {MAX_FAILING_TIME // 60} minutes", 1
                 break
             sleep(max(0, interval - took))
     except KeyboardInterrupt:
@@ -336,6 +390,7 @@ def run_dry(checks: int, interval: float, sleep=time.sleep, clock=time.monotonic
     for i in range(checks):
         began = clock()
         complete += run_once(dry_run=True)
+        log.info("Check %d of %d took %.0fs", i + 1, checks, clock() - began)
         if paused := _paused_until(load_state()) is not None:
             break
         if i < checks - 1:
@@ -359,6 +414,23 @@ def _on_sigterm(signum, frame):
     raise KeyboardInterrupt
 
 
+def show_cinemas(event_code: str, region: str, date: str) -> int:
+    if until := _paused_until(load_state()):
+        log.error("BookMyShow asked us to wait until %s", until.isoformat(timespec="minutes"))
+        return 1
+    date_code = datetime.strptime(date, "%Y-%m-%d").strftime("%Y%m%d")
+    try:
+        lines = list_cinemas(fetch_date(Watch("", event_code, region, ""), date_code))
+    except RateLimited as exc:
+        _pause({}, exc)
+        return 1
+    except (ReplyError, KeyError, TypeError) as exc:
+        log.error("Couldn't list the cinemas: %s", exc)
+        return 1
+    print("\n".join(lines) or "No cinemas listed for that date.")
+    return 0
+
+
 def _cli(dry_run: bool = False, checks: int = 1) -> int:
     """Loop mode if LOOP_INTERVAL_SECONDS is set, else a single pass that
     exits non-zero on failure (so a failed run shows red on Actions)."""
@@ -380,7 +452,12 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--checks", type=int, default=1, help="with --dry-run: how many checks to make")
     parser.add_argument("--test-email", action="store_true", help="only send a test email")
+    parser.add_argument(
+        "--cinemas", nargs=3, metavar=("EVENT_CODE", "REGION", "DATE"), help="list the cinemas showing a movie (YYYY-MM-DD)"
+    )
     args = parser.parse_args()
+    if args.cinemas:
+        sys.exit(show_cinemas(*args.cinemas))
     if args.test_email:
         send_email("[TEST] BMS alerts", "Email from the BookMyShow checker works.")
         log.info("Test email sent")

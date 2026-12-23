@@ -182,10 +182,17 @@ def test_loop_tolerates_transient_failures():
     assert code == 0
 
 
-def test_loop_exits_nonzero_after_consecutive_failures():
-    clock, calls = FakeClock(), []
-    code = checker.run_loop(60, 10**9, run=lambda: calls.append(1) or False, sleep=clock.sleep, clock=clock)
-    assert code == 1 and len(calls) == checker.MAX_CONSECUTIVE_FAILURES
+@pytest.mark.parametrize("interval", [60, 300])
+def test_loop_stops_after_failing_for_50_minutes(interval):
+    clock = FakeClock()
+    code = checker.run_loop(interval, 10**9, run=lambda: False, sleep=clock.sleep, clock=clock)
+    assert code == 1 and clock.now == 3000
+
+
+def test_one_good_check_restarts_the_50_minutes():
+    clock = FakeClock()
+    code = checker.run_loop(60, 5000, run=lambda: clock.now == 2400, sleep=clock.sleep, clock=clock)
+    assert code == 0
 
 
 def test_loop_stops_cleanly_on_interrupt():
