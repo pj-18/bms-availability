@@ -6,17 +6,35 @@ Checks BookMyShow every 5 minutes for the movies/theatres in
 - a **new show** appears with seats,
 - a sold-out show becomes **available again**, or
 - **seats are released** in a show (a price category leaves sold out, or has
-  more seats free — e.g. blocked seats unblocked). This is per category
-  (Recliner/Prime/…), **not per row or seat**.
+  more seats free — e.g. blocked seats unblocked), per category
+  (Recliner/Prime/…), or
+- **seats open side by side in a row**, with row and seat numbers, for a watch
+  with `seats_together`.
 
 ## Watching one cinema (current setup)
 
 `watches.json` watches King in the Dolby Cinema (screen 1) at Allu Cinemas.
 [`showtimes_api.py`](showtimes_api.py) reads the showtimes API behind
-BookMyShow's Buy Tickets page: one request per date, every 5 minutes. It is
+BookMyShow's Buy Tickets page: one request per date. It is
 used for watches with a `venue_code`, `venue_slug` and `dates`; `screen` is
 optional and matches the screen name the API gives (`DOLBY CINEMA`,
 `LASER 4K ATMOS`).
+
+**Rows and seats.** With `"seats_together": 2`, [`seat_map.py`](seat_map.py) also
+reads each show's seat map every 5 minutes, and the show list only every 30
+minutes. You get an email when a run of 2 or more free seats includes one that
+wasn't free at the last check. An aisle breaks a run, and sections in
+`skip_sections` are ignored.
+
+- The first map of a show already known is only remembered, not emailed.
+- A seat freed by a cancelled payment looks the same as an unblocked one.
+- BookMyShow encrypts the map with a fixed key that its own page carries; reading
+  it this way may go against its terms. If the key changes, update `SEAT_KEY`.
+- If a map can't be read, that check falls back to section alerts. After 6 checks
+  in a row without any map, one email says so.
+- It only reads: no login, no selecting, holding or booking seats.
+
+**Limits**
 
 - **It's unofficial and can stop working.** BookMyShow refuses plain Python
   clients, so requests go through `curl_cffi`, which connects like Safari. On
@@ -201,6 +219,7 @@ failure just looks like "no shows yet," not an error.
 | `config.py` | Loads/validates `watches.json` |
 | `bms_client.py` | Talks to BookMyShow's showtimes API (watches without `venue_code`) |
 | `showtimes_api.py` | Reads one cinema's shows from the showtimes API (watches with `venue_code`) |
+| `seat_map.py` | Reads a show's seat map and finds rows that opened (watches with `seats_together`) |
 | `notifier.py` | Sends the email |
 | `state.py` | Reads/writes `state.json` (what's already been seen) |
 | `checker.py` | Check pass + optional refresh loop; emails on new/available/released seats |
