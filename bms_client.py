@@ -51,6 +51,7 @@ class Show:
     statuses: dict[str, str] = field(default_factory=dict)
     screen: str = ""
     url: str = ""
+    areas: dict[str, str] = field(default_factory=dict)  # area code -> category
 
 
 def fetch_raw_showtimes(event_code: str, region_code: str) -> dict:

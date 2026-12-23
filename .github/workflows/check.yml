@@ -8,10 +8,6 @@ on:
     - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
-      probe:
-        description: "Only open BookMyShow once in a browser and save what it shows (no email, no loop)"
-        type: boolean
-        default: false
       dry_run:
         description: "Make 3 checks 5 minutes apart and list what was read (no email, no secrets)"
         type: boolean
@@ -24,7 +20,9 @@ on:
 # Only one checker at a time (no duplicate emails). A newly triggered run
 # waits for the current one instead of cancelling it.
 concurrency:
-  group: bms-check
+  # Tests on another branch don't wait for the live run, which holds its place
+  # for hours. state.json is kept per branch, so they can't disturb it.
+  group: ${{ (github.ref_name != 'main' || inputs.test_email) && format('bms-test-{0}', github.ref_name) || 'bms-check' }}
   cancel-in-progress: false
 
 permissions:
@@ -44,12 +42,6 @@ jobs:
           python-version: "3.12"
 
       - run: pip install -r requirements.txt
-
-      - name: Probe BookMyShow
-        if: inputs.probe
-        run: |
-          playwright install --with-deps firefox
-          python seat_client.py firefox
 
       - name: Send a test email
         if: inputs.test_email
@@ -75,7 +67,7 @@ jobs:
         if: inputs.dry_run
         run: python checker.py --dry-run --checks 3
 
-      # Probe screenshots, or replies the checker couldn't parse.
+      # Replies the checker couldn't parse.
       - name: Upload captured pages
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -88,7 +80,7 @@ jobs:
       # (5h50m, leaving headroom under the 6h cap), logging uptime each
       # iteration and writing the total to the job summary.
       - name: Run check loop
-        if: ${{ !inputs.probe && !inputs.test_email && !inputs.dry_run }}
+        if: ${{ !inputs.test_email && !inputs.dry_run }}
         env:
           LOOP_INTERVAL_SECONDS: ${{ vars.LOOP_INTERVAL_SECONDS || '300' }}
           LOOP_MAX_SECONDS: "21000"
@@ -100,7 +92,7 @@ jobs:
         run: python checker.py
 
       - name: Save state.json
-        if: ${{ always() && !inputs.probe && !inputs.test_email }}
+        if: ${{ always() && !inputs.test_email }}
         uses: actions/cache/save@v4
         with:
           path: state.json
@@ -109,7 +101,7 @@ jobs:
       # Only after a clean finish (not on failure/cancel, to avoid a
       # red-run loop or restarting something the user just cancelled).
       - name: Start the next run
-        if: ${{ success() && !inputs.probe && !inputs.test_email && !inputs.dry_run }}
+        if: ${{ success() && !inputs.test_email && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run check.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"

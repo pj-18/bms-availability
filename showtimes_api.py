@@ -63,7 +63,10 @@ request_counts: Counter = Counter()
 
 
 def counts_summary() -> str:
-    return ", ".join(f"{request_counts[k]} {k}" for k in ("read", "blocked", "failed", "rate-limited"))
+    text = ", ".join(f"{request_counts[k]} {k}" for k in ("read", "blocked", "failed", "rate-limited"))
+    if request_counts["maps read"] or request_counts["maps failed"]:
+        text += f"; seat maps: {request_counts['maps read']} read, {request_counts['maps failed']} failed"
+    return text
 
 
 def booking_url(watch: Watch, date_code: str) -> str:
@@ -151,6 +154,7 @@ def _bookable(data: dict, date_code: str) -> bool:
 def _show(watch: Watch, showtime: dict) -> Show:
     extra = showtime["additionalData"]
     statuses: dict[str, str] = {}
+    areas: dict[str, str] = {}
     for category in extra["categories"]:
         name = category["priceDesc"]
         if name in statuses:
@@ -159,6 +163,7 @@ def _show(watch: Watch, showtime: dict) -> Show:
         if not code.isdigit():
             raise ReplyError(f"unknown status {code!r} for {name}")
         statuses[name] = code
+        areas[category["areaCatCode"]] = name
     if not statuses:
         raise ReplyError("a show has no seat categories")
     date_code = extra["showDateCode"]
@@ -171,6 +176,7 @@ def _show(watch: Watch, showtime: dict) -> Show:
         statuses=statuses,
         screen=showtime.get("screenAttr") or "",
         url=booking_url(watch, date_code),
+        areas=areas,
     )
 
 
