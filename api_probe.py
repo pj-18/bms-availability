@@ -45,7 +45,8 @@ def api_request(event_code: str, region_code: str, date_code: str) -> tuple[dict
 
 def venue_cards(node, code: str):
     if isinstance(node, dict):
-        if (node.get("additionalData") or {}).get("venueCode") == code and "showtimes" in node:
+        extra = node.get("additionalData")
+        if isinstance(extra, dict) and extra.get("venueCode") == code and "showtimes" in node:
             yield node
             return
         node = list(node.values())
