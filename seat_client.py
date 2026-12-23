@@ -1,6 +1,6 @@
-"""Opens BookMyShow in an ordinary Playwright Chromium.
+"""Opens BookMyShow in an ordinary Playwright browser.
 
-Run directly (`python seat_client.py`) to probe: it walks from the city's
+Run directly (`python seat_client.py [chromium|firefox]`) to probe: it walks from the city's
 movie list to the movie page and saves a screenshot, the HTML and any JSON
 each page loaded to probe/. It uses stock browser settings and stops at a
 block page, CAPTCHA or login instead of trying to get past it. It never
@@ -65,11 +65,11 @@ def _open(page, url: str, name: str) -> None:
         page.remove_listener("response", listener)
 
 
-def probe(movie: str, city: str) -> int:
+def probe(movie: str, city: str, engine: str = "chromium") -> int:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = getattr(p, engine).launch()
         page = browser.new_page()
         try:
             _open(page, f"{BASE}/explore/movies-{city}", "1-movies")
@@ -92,4 +92,4 @@ def probe(movie: str, city: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(probe("King", "hyderabad"))
+    sys.exit(probe("King", "hyderabad", *sys.argv[1:2]))

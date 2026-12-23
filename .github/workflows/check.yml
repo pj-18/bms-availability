@@ -40,8 +40,8 @@ jobs:
       - name: Probe BookMyShow
         if: inputs.probe
         run: |
-          playwright install --with-deps chromium
-          python seat_client.py
+          playwright install --with-deps firefox
+          python seat_client.py firefox
 
       - name: Upload probe capture
         if: ${{ always() && inputs.probe }}
