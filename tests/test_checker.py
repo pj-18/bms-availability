@@ -144,10 +144,17 @@ def test_email_failure_keeps_state_unsaved_so_it_retries(env, monkeypatch):
 
 def test_cli_single_pass_exit_code(monkeypatch):
     monkeypatch.delenv("LOOP_INTERVAL_SECONDS", raising=False)
+    monkeypatch.setattr(checker, "is_configured", lambda: True)
     monkeypatch.setattr(checker, "run_once", lambda: True)
     assert checker._cli() == 0
 
     monkeypatch.setattr(checker, "run_once", lambda: False)
+    assert checker._cli() == 1
+
+
+def test_cli_fails_fast_without_smtp_credentials(monkeypatch):
+    monkeypatch.setattr(checker, "is_configured", lambda: False)
+    monkeypatch.setattr(checker, "run_once", lambda: pytest.fail("should not run"))
     assert checker._cli() == 1
 
 
