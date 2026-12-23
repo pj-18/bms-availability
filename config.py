@@ -5,7 +5,8 @@ no code changes. Each entry is one movie in one city; `theatres` is
 optional (omit or leave empty to watch every venue returned for that city).
 
 To watch one cinema's own page instead, add `venue_code`, `venue_slug` and
-`dates` (YYYY-MM-DD), and optionally `screen`. With `seats_together` it also
+`dates` (YYYY-MM-DD), and optionally `screen` and `times` (["17:00", "23:30"],
+the earliest and latest start). With `seats_together` it also
 reads each show's seat map and names the rows where that many seats side by side
 open up, except in `skip_sections` (exact names).
 """
@@ -32,6 +33,7 @@ class Watch:
     venue_slug: str = ""
     screen: str = ""
     dates: list[str] = field(default_factory=list)  # YYYYMMDD
+    times: list[str] = field(default_factory=list)  # [from, to] as HH:MM
     seats_together: int = 0
     skip_sections: list[str] = field(default_factory=list)
 
@@ -54,6 +56,7 @@ def load_watches(path: Path = WATCHES_FILE) -> list[Watch]:
                 venue_slug=entry.get("venue_slug", ""),
                 screen=str(entry.get("screen", "")),
                 dates=[datetime.strptime(d, "%Y-%m-%d").strftime("%Y%m%d") for d in entry.get("dates") or []],
+                times=[datetime.strptime(t, "%H:%M").strftime("%H:%M") for t in entry.get("times") or []],
                 seats_together=int(entry.get("seats_together", 0)),
                 skip_sections=list(entry.get("skip_sections") or []),
             )
@@ -61,8 +64,10 @@ def load_watches(path: Path = WATCHES_FILE) -> list[Watch]:
             raise ValueError(f"{path} entry #{i + 1} is missing {exc}") from exc
         if watch.venue_code and not (watch.venue_slug and watch.dates):
             raise ValueError(f"{path} entry #{i + 1} is missing venue_slug or dates (needed with venue_code)")
-        if (watch.seats_together or watch.skip_sections) and not watch.venue_code:
-            raise ValueError(f"{path} entry #{i + 1}: seats_together and skip_sections need venue_code")
+        if (watch.seats_together or watch.skip_sections or watch.times) and not watch.venue_code:
+            raise ValueError(f"{path} entry #{i + 1}: seats_together, skip_sections and times need venue_code")
+        if len(watch.times) not in (0, 2):
+            raise ValueError(f"{path} entry #{i + 1}: times needs an earliest and a latest start")
         if PLACEHOLDER in (watch.event_code, watch.region_code):
             raise ValueError(
                 f"{path} entry #{i + 1} ({watch.movie!r}) still has a placeholder "

@@ -34,7 +34,7 @@ API_URL = f"{BASE}/api/movies-data/v4/showtimes-by-event/primary-dynamic"
 CAPTURE_DIR = Path(__file__).parent / "probe"
 IST = timezone(timedelta(hours=5, minutes=30))
 IMPERSONATE = "safari"
-SPACING = 4  # seconds between requests
+SPACING = 3  # seconds between the starts of two requests, of any kind
 DEFAULT_WAIT = 3600  # after a 429 that doesn't say how long to wait
 
 # region code -> slug, latitude, longitude, geohash
@@ -60,6 +60,23 @@ class RateLimited(RuntimeError):
 
 # Requests read / blocked / failed since the process started.
 request_counts: Counter = Counter()
+
+# One date's reply holds every cinema in the city, so all watches of a movie
+# share it. checker.py clears this at the start of each check.
+_replies: dict[tuple[str, str, str], dict | ReplyError] = {}
+_last_request: float | None = None
+
+
+def start_check() -> None:
+    _replies.clear()
+
+
+def wait_turn(sleep=time.sleep, clock=time.monotonic) -> None:
+    """Called before every request to BookMyShow, to keep them SPACING apart."""
+    global _last_request
+    if _last_request is not None and (left := _last_request + SPACING - clock()) > 0:
+        sleep(left)
+    _last_request = clock()
 
 
 def counts_summary() -> str:
@@ -114,6 +131,7 @@ def fetch_date(watch: Watch, date_code: str) -> dict:
         "x-location-selection": "manual",
         "x-lsid": "",
     }
+    wait_turn()
     try:
         response = curl.get(API_URL, params=params, headers=headers, impersonate=IMPERSONATE, timeout=20)
     except RequestException as exc:
@@ -206,8 +224,48 @@ def screen_matches(name: str, screen: str) -> bool:
     return screen.casefold() in name.casefold()
 
 
-def fetch_api_shows(watch: Watch, sleep=time.sleep) -> tuple[list[Show], bool]:
-    """(shows on the watched dates and screen, whether the check went well).
+def time_matches(show_time: str, times: list[str]) -> bool:
+    """`times` is [from, to] as HH:MM; 22:00 to 01:00 runs past midnight."""
+    if not times:
+        return True
+    start, end = times
+    at = datetime.strptime(show_time, "%I:%M %p").strftime("%H:%M")
+    return start <= at <= end if start <= end else at >= start or at <= end
+
+
+def _reply_for(watch: Watch, date_code: str) -> dict:
+    """The date's reply, asked for at most once per check, even if it failed."""
+    key = (watch.event_code, watch.region_code, date_code)
+    if key not in _replies:
+        try:
+            _replies[key] = fetch_date(watch, date_code)
+            request_counts["read"] += 1
+        except RateLimited:
+            request_counts["rate-limited"] += 1
+            raise
+        except ReplyError as exc:
+            request_counts["blocked" if isinstance(exc, BlockedReply) else "failed"] += 1
+            _replies[key] = exc
+    answer = _replies[key]
+    if isinstance(answer, ReplyError):
+        raise answer
+    return answer
+
+
+def list_cinemas(reply: dict) -> list[str]:
+    """What a watches.json entry needs to know about each cinema in a reply."""
+    lines = []
+    for card in _venue_cards(reply["data"]):
+        venue = card["additionalData"]
+        lines.append(f"{venue['venueName']}  venue_code={venue['venueCode']}")
+        for showtime in card["showtimes"]:
+            sections = ", ".join(c["priceDesc"] for c in showtime["additionalData"]["categories"])
+            lines.append(f"    {showtime['title']}  screen={showtime.get('screenAttr') or '(not given)'}  [{sections}]")
+    return lines
+
+
+def fetch_api_shows(watch: Watch) -> tuple[list[Show], bool]:
+    """(shows on the watched dates, screen and times, whether the check went well).
 
     A blocked date is skipped, and only fails the check if every date was
     blocked. A reply that can't be understood always fails it, and is saved to
@@ -220,36 +278,34 @@ def fetch_api_shows(watch: Watch, sleep=time.sleep) -> tuple[list[Show], bool]:
 
     shows: list[Show] = []
     read = failed = 0
-    for i, date_code in enumerate(dates):
-        if i:
-            sleep(SPACING)
+    for date_code in dates:
         reply = None
         try:
-            reply = fetch_date(watch, date_code)
+            reply = _reply_for(watch, date_code)
             shows.extend(parse_reply(reply, watch, date_code))
             read += 1
-            request_counts["read"] += 1
         except RateLimited as exc:
-            request_counts["rate-limited"] += 1
-            raise RateLimited(exc.until, _on_screen(watch, shows)) from None
+            raise RateLimited(exc.until, _in_time(watch, _on_screen(watch, shows))) from None
         except BlockedReply as exc:
-            request_counts["blocked"] += 1
             log.warning("%s on %s: %s", watch.movie, date_code, exc)
         except ReplyError as exc:
             failed += 1
-            request_counts["failed"] += 1
             log.error("%s on %s: %s", watch.movie, date_code, exc)
             if reply is not None:
                 CAPTURE_DIR.mkdir(exist_ok=True)
                 (CAPTURE_DIR / f"api-{date_code}.json").write_text(json.dumps(reply), encoding="utf-8")
 
-    wanted = _on_screen(watch, shows)
-    if shows and not wanted:
+    on_screen = _on_screen(watch, shows)
+    if shows and not on_screen:
         # Loud on purpose: otherwise a renamed screen looks exactly like "no seats".
         log.error("No %s show on screen %r, only on: %s", watch.movie, watch.screen, sorted({s.screen for s in shows}))
         failed += 1
-    return wanted, bool(read) and not failed
+    return _in_time(watch, on_screen), bool(read) and not failed
 
 
 def _on_screen(watch: Watch, shows: list[Show]) -> list[Show]:
     return [s for s in shows if screen_matches(s.screen, watch.screen)] if watch.screen else shows
+
+
+def _in_time(watch: Watch, shows: list[Show]) -> list[Show]:
+    return [s for s in shows if time_matches(s.show_time, watch.times)]

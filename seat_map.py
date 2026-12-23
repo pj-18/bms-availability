@@ -20,7 +20,6 @@ from __future__ import annotations
 import base64
 import logging
 import re
-import time
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -39,6 +38,7 @@ from showtimes_api import (
     RateLimited,
     ReplyError,
     _wait_until,
+    wait_turn,
 )
 
 log = logging.getLogger("bms-checker")
@@ -146,6 +146,7 @@ def fetch_layout(watch: Watch, session_id: str) -> str:
         "Referer": f"{BASE}/",
         "x-app-code": "WEB",
     }
+    wait_turn()
     try:
         response = curl.post(SEAT_URL, data=fields, headers=headers, impersonate=IMPERSONATE, timeout=20)
     except RequestException as exc:
@@ -179,12 +180,11 @@ def fetch_seat_map(watch: Watch, show: Show) -> list[Row]:
         raise
 
 
-def read_seat_maps(watch: Watch, shows: list[Show], sleep=time.sleep) -> tuple[dict[str, list[Row]], RateLimited | None]:
+def read_seat_maps(watch: Watch, shows: list[Show]) -> tuple[dict[str, list[Row]], RateLimited | None]:
     """({show id: rows}, the wait BookMyShow asked for, if any). Shows whose map
     couldn't be read are left out."""
     maps = {}
     for show in shows:
-        sleep(api.SPACING)
         try:
             maps[show.id] = fetch_seat_map(watch, show)
             api.request_counts["maps read"] += 1
