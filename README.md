@@ -15,20 +15,22 @@ Refreshes BookMyShow every 30 seconds for the movies/theatres in
 own BookMyShow page ([`venue_page.py`](venue_page.py)): `venue_code`,
 `venue_slug` and `dates`, plus an optional `screen`.
 
-**Not yet checked against the live site.** The page layout comes from another
-open-source project, and the venue code `ALUC` from a third-party listing. Do a
-dry run first. If the page can't be read, the run fails and keeps the page in
+**Not yet checked against the live site.** The page layout and the venue code
+`ALUC` match what other open-source projects read, but the seat-category fields
+are unconfirmed. Do a dry run first. If the page can't be read, the run fails and keeps the page in
 `probe/` so the parser can be fixed.
 
-BookMyShow blocks GitHub's runners, so pick one:
+BookMyShow blocks GitHub's runners. On 2026-12-23 plain requests, Chromium,
+Firefox and `curl_cffi` were all refused there (`curl_cffi`: 0 of 40 pages). So:
 
-- **GitHub Actions + [ScraperAPI](https://www.scraperapi.com/):** add the repo
-  secret `SCRAPERAPI_KEY`. This goes around BookMyShow's block, which may break
-  their terms.
-- **A computer on a home connection, no ScraperAPI:**
+- **A computer on a home connection (untested so far):**
   `pip install -r requirements.txt`, `python -m playwright install firefox`,
-  then `python checker.py --dry-run`. Set `LOOP_INTERVAL_SECONDS=30` to keep
-  checking.
+  then `python checker.py --dry-run`. To keep checking, put the SMTP settings in
+  `.env` (see `.env.example`), set `LOOP_INTERVAL_SECONDS=30` and
+  `LOOP_MAX_SECONDS`, and run `python checker.py`.
+- **GitHub Actions + [ScraperAPI](https://www.scraperapi.com/) (untested):** add
+  the repo secret `SCRAPERAPI_KEY`. This goes around BookMyShow's block, which
+  may break their terms. Without a key the workflow tries `curl_cffi`.
 
 ScraperAPI limits: its docs list India addresses (`country_code=in`, the default
 here) only for the Business plan and up. The optional repository variables
@@ -37,7 +39,7 @@ or `ultra_premium`) change the request. Four dates every 30 seconds is about
 11,500 requests a day; raise the `LOOP_INTERVAL_SECONDS` variable to spend fewer
 credits.
 
-**Dry run** (no email, so SMTP secrets aren't needed):
+**Dry run on GitHub** (10 checks, no email, so SMTP secrets aren't needed):
 
 ```bash
 gh workflow run check.yml --ref <branch> -f dry_run=true

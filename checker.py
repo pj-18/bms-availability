@@ -75,7 +75,10 @@ def _check_watch(watch: Watch, state: dict, capture: bool = False) -> tuple[bool
         return False, []
 
     if not shows:
-        log.info("No shows found yet for %s in %s", watch.movie, watch.city)
+        if ok:
+            log.info("No shows found yet for %s in %s", watch.movie, watch.city)
+        else:
+            log.error("Couldn't read any shows for %s in %s", watch.movie, watch.city)
         return ok, []
 
     alerts = []
