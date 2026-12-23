@@ -48,8 +48,9 @@ in `skip_sections` are ignored.
   2026-12-23 that got 3 of 3 answers from a GitHub runner. BookMyShow's own
   pages, opened with `curl_cffi` or a browser, were mostly blocked there.
 - **Too many requests gets you locked out.** Another project was told to wait 24
-  hours after 21 requests in one run. If that happens here, you get one email,
-  the wait is saved in `state.json`, and nothing is sent until it's over. On
+  hours after 21 requests in one run. If that happens here, you get one email
+  and that run makes no more requests until the wait is over. A new run does not
+  carry the wait over and tries again, which may make the lockout longer. On
   2026-12-23, reading 12 maps a minute got a 24-hour wait after 30 maps. The
   current pace (one request per date every 2 minutes, plus a map per change) has
   not been tested yet. To slow down, set the `LOOP_INTERVAL_SECONDS` repository

@@ -14,8 +14,8 @@ N times to measure how often BookMyShow can be read. `--test-email` only sends a
 test email. `--cinemas EVENT_CODE REGION DATE` lists the cinemas showing a movie,
 with what a watches.json entry needs.
 
-If BookMyShow says "too many requests", the wait it asks for is saved in
-state.json and nothing is sent until it is over, not even by a later run."""
+If BookMyShow says "too many requests", the run that is told so sends nothing
+until the wait is over. A later run does not carry the wait over."""
 
 import argparse
 import itertools
@@ -113,6 +113,13 @@ def _paused_until(state: dict) -> datetime | None:
     pause = state.get(PAUSE_KEY)
     until = datetime.fromisoformat(pause["until"]) if pause else None
     return until if until and until > datetime.now(timezone.utc) else None
+
+
+def _forget_pause() -> None:
+    """A wait BookMyShow asked for holds only until the run that got it ends."""
+    state = load_state()
+    if state.pop(PAUSE_KEY, None):
+        save_state(state)
 
 
 def _announce_pause() -> None:
@@ -430,7 +437,7 @@ def show_cinemas(event_code: str, region: str, date: str) -> int:
         return 1
     date_code = datetime.strptime(date, "%Y-%m-%d").strftime("%Y%m%d")
     try:
-        lines = list_cinemas(fetch_date(Watch("", event_code, region, ""), date_code))
+        lines = list_cinemas(fetch_date(Watch(movie="", event_code=event_code, region_code=region, city=""), date_code))
     except RateLimited as exc:
         _pause({}, exc)
         return 1
@@ -448,6 +455,7 @@ def _cli(dry_run: bool = False, checks: int = 1) -> int:
         # Fail now, not hours later when the first alert can't be sent.
         log.error("SMTP_USER / SMTP_PASSWORD are empty: add them as repo secrets (README, Setup)")
         return 1
+    _forget_pause()
     interval = os.environ.get("LOOP_INTERVAL_SECONDS")
     if interval and not dry_run:
         signal.signal(signal.SIGTERM, _on_sigterm)

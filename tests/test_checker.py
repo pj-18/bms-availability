@@ -152,6 +152,16 @@ def test_cli_single_pass_exit_code(monkeypatch):
     assert checker._cli() == 1
 
 
+def test_cli_drops_a_wait_saved_by_an_earlier_run(env, monkeypatch):
+    state.save_state({"_paused": {"until": "2999-01-01T00:00:00+00:00"}, "show": {}})
+    monkeypatch.delenv("LOOP_INTERVAL_SECONDS", raising=False)
+    monkeypatch.setattr(checker, "is_configured", lambda: True)
+    monkeypatch.setattr(checker, "run_once", lambda: True)
+
+    assert checker._cli() == 0
+    assert state.load_state() == {"show": {}}
+
+
 def test_cli_fails_fast_without_smtp_credentials(monkeypatch):
     monkeypatch.setattr(checker, "is_configured", lambda: False)
     monkeypatch.setattr(checker, "run_once", lambda: pytest.fail("should not run"))
