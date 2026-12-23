@@ -16,6 +16,10 @@ on:
         description: "Make 10 checks and report how many BookMyShow pages could be read (no email, no secrets)"
         type: boolean
         default: false
+      api_probe:
+        description: "Test whether BookMyShow's showtimes API answers: 12 requests, about a minute (no email)"
+        type: boolean
+        default: false
 
 # Only one checker at a time (no duplicate emails). A newly triggered run
 # waits for the current one instead of cancelling it.
@@ -47,6 +51,10 @@ jobs:
           playwright install --with-deps firefox
           python seat_client.py firefox
 
+      - name: Probe the showtimes API
+        if: inputs.api_probe
+        run: python api_probe.py
+
       - name: Check without email
         if: inputs.dry_run
         env:
@@ -77,7 +85,7 @@ jobs:
       # (5h50m, leaving headroom under the 6h cap), logging uptime each
       # iteration and writing the total to the job summary.
       - name: Run check loop
-        if: ${{ !inputs.probe && !inputs.dry_run }}
+        if: ${{ !inputs.probe && !inputs.api_probe && !inputs.dry_run }}
         env:
           LOOP_INTERVAL_SECONDS: ${{ vars.LOOP_INTERVAL_SECONDS || '30' }}
           LOOP_MAX_SECONDS: "21000"
@@ -92,7 +100,7 @@ jobs:
         run: python checker.py
 
       - name: Save state.json
-        if: ${{ always() && !inputs.probe && !inputs.dry_run }}
+        if: ${{ always() && !inputs.probe && !inputs.api_probe && !inputs.dry_run }}
         uses: actions/cache/save@v4
         with:
           path: state.json
@@ -101,7 +109,7 @@ jobs:
       # Only after a clean finish (not on failure/cancel, to avoid a
       # red-run loop or restarting something the user just cancelled).
       - name: Start the next run
-        if: ${{ success() && !inputs.probe && !inputs.dry_run }}
+        if: ${{ success() && !inputs.probe && !inputs.api_probe && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run check.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
